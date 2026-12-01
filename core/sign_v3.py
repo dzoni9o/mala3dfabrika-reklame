@@ -24,7 +24,7 @@ ap.add_argument('--entry-side', default='left', choices=['left', 'right', 'botto
 ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te strane (od dole / od leve)')
 ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
-ap.add_argument('--lit-mode', default='bright', choices=['bright', 'color', 'dark'], help='sta svetli: svetli pikseli / samo obojeni / tamni pikseli')
+ap.add_argument('--lit-mode', default='auto', choices=['auto', 'bright', 'color', 'dark', 'features'], help='sta svetli: svetli pikseli / samo obojeni / tamni pikseli')
 a = ap.parse_args()
 
 WALL, FACE, BACK, DEPTH = a.wall, a.face, a.back, a.depth
@@ -42,9 +42,13 @@ rgb = im[:, :, :3]
 if (im[:, :, 3] < 250).any(): solid = im[:, :, 3] > 128
 else: solid = rgb.min(-1) < 235                        # bela pozadina
 _mx, _mn = rgb.max(-1).astype(int), rgb.min(-1).astype(int)
-if a.lit_mode == 'color': lit_m = (solid & (_mx - _mn > 60) & (_mx > 85)).astype(np.uint8) * 255      # samo obojeni (zasićeni) pikseli
-elif a.lit_mode == 'dark': lit_m = (solid & (_mx <= 85)).astype(np.uint8) * 255                      # tamni pikseli svetle
-else: lit_m = (solid & (_mx > 85)).astype(np.uint8) * 255
+_whiteish = (_mx > 150) & (_mx - _mn < 60)                                     # belo/svetlo sivo = telo
+_modes = {'bright': _mx > 85, 'color': (_mx - _mn > 60) & (_mx > 85), 'dark': _mx <= 85, 'features': ~_whiteish}
+MODE = a.lit_mode
+if MODE == 'auto':                                                              # ako je skoro sve belo, belo postaje crno telo
+    MODE = 'features' if (solid & _modes['bright']).sum() > 0.7 * max(solid.sum(), 1) else 'bright'
+    if MODE == 'features': print('auto: belo se tretira kao telo (crno), svetle ostali detalji')
+lit_m = (solid & _modes[MODE]).astype(np.uint8) * 255
 sil_m = solid.astype(np.uint8) * 255
 ys, xs = np.where(solid); x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
 mm = a.max / max(x1 - x0, y1 - y0)
@@ -83,6 +87,7 @@ for _p in _src:
     _g = fix(tomm(_p)).intersection(SIL.buffer(-WALL - LEDGE))
     if _g.is_empty or _g.area <= 4: continue
     _c = _p.representative_point(); _b, _gg, _r = [int(q) for q in rgb[min(int(_c.y), rgb.shape[0] - 1), min(int(_c.x), rgb.shape[1] - 1)]]
+    if max(_r, _gg, _b) < 90: _r, _gg, _b = 255, 244, 200      # tamni detalji svetle toplo belom
     lits.append(_g); COLORS.append('#%02x%02x%02x' % (_r, _gg, _b))
 lits = [max(g.geoms, key=lambda q: q.area) if g.geom_type != 'Polygon' else g for g in lits]
 if not lits: sys.exit('nema svetlih delova na slici')
