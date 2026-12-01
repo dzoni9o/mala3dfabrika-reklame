@@ -24,7 +24,7 @@ ap.add_argument('--entry-side', default='left', choices=['left', 'right', 'botto
 ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te strane (od dole / od leve)')
 ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
-ap.add_argument('--ring-gap', type=float, default=3.5, help='koliko su krace pregrade oko svetlih delova od zadnje ploce, mm')
+ap.add_argument('--ring-gap', type=float, default=2.0, help='koliko su krace pregrade oko svetlih delova od zadnje ploce, mm')
 ap.add_argument('--ring-wall', type=float, default=1.0, help='debljina pregrada oko svetlih delova, mm')
 ap.add_argument('--lit-mode', default='auto', choices=['auto', 'bright', 'color', 'dark', 'features'], help='sta svetli: svetli pikseli / samo obojeni / tamni pikseli')
 a = ap.parse_args()
