@@ -29,7 +29,7 @@ class handler(BaseHTTPRequestHandler):
                 cmd = [sys.executable, SCRIPT, src, out,
                        '--max', str(clamp(p.get('max'), *LIMITS['max'], 230)), '--strip', str(clamp(p.get('strip'), *LIMITS['strip'], 10)),
                        '--hole', str(clamp(p.get('hole'), *LIMITS['hole'], 12.1)), '--depth', str(clamp(p.get('depth'), *LIMITS['depth'], 20)),
-                       '--entry-side', side, '--entry-pos', str(clamp(p.get('entry_pos'), *LIMITS['entry_pos'], 0.5))]
+                       '--entry-side', side, '--lit-mode', (p.get('lit_mode') if p.get('lit_mode') in ('bright', 'color', 'dark') else 'bright'), '--entry-pos', str(clamp(p.get('entry_pos'), *LIMITS['entry_pos'], 0.5))]
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join(q for q in sys.path if q))
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=55, env=env)
                 if r.returncode != 0: return self._send(422, {'error': (r.stderr or r.stdout)[-400:].strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else 'greška'})

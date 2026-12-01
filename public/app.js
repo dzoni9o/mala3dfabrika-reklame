@@ -122,7 +122,7 @@ document.querySelectorAll('[data-v]').forEach((b) => b.onclick = () => view(b.da
 function b64(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
 $('#run').onclick = async () => {
   $('#run').disabled = true; $('#msg').textContent = 'Generišem… (oko 5 sekundi)';
-  const params = { max: $('#max').value, strip: $('#strip').value, hole: $('#hole').value, depth: $('#depth').value, entry_side: side, entry_pos: $('#pos').value };
+  const params = { max: $('#max').value, strip: $('#strip').value, hole: $('#hole').value, depth: $('#depth').value, entry_side: side, entry_pos: $('#pos').value, lit_mode: $('#litmode').value };
   try {
     const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: imageData, params }) });
     const j = await r.json().catch(() => ({ error: 'server nije odgovorio' }));

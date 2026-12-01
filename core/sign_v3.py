@@ -24,6 +24,7 @@ ap.add_argument('--entry-side', default='left', choices=['left', 'right', 'botto
 ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te strane (od dole / od leve)')
 ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
+ap.add_argument('--lit-mode', default='bright', choices=['bright', 'color', 'dark'], help='sta svetli: svetli pikseli / samo obojeni / tamni pikseli')
 a = ap.parse_args()
 
 WALL, FACE, BACK, DEPTH = a.wall, a.face, a.back, a.depth
@@ -40,7 +41,10 @@ if im.shape[2] == 3: im = np.dstack([im, np.full(im.shape[:2], 255, np.uint8)])
 rgb = im[:, :, :3]
 if (im[:, :, 3] < 250).any(): solid = im[:, :, 3] > 128
 else: solid = rgb.min(-1) < 235                        # bela pozadina
-lit_m = (solid & (rgb.max(-1) > 85)).astype(np.uint8) * 255
+_mx, _mn = rgb.max(-1).astype(int), rgb.min(-1).astype(int)
+if a.lit_mode == 'color': lit_m = (solid & (_mx - _mn > 60) & (_mx > 85)).astype(np.uint8) * 255      # samo obojeni (zasićeni) pikseli
+elif a.lit_mode == 'dark': lit_m = (solid & (_mx <= 85)).astype(np.uint8) * 255                      # tamni pikseli svetle
+else: lit_m = (solid & (_mx > 85)).astype(np.uint8) * 255
 sil_m = solid.astype(np.uint8) * 255
 ys, xs = np.where(solid); x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
 mm = a.max / max(x1 - x0, y1 - y0)
@@ -82,6 +86,7 @@ for _p in _src:
     lits.append(_g); COLORS.append('#%02x%02x%02x' % (_r, _gg, _b))
 lits = [max(g.geoms, key=lambda q: q.area) if g.geom_type != 'Polygon' else g for g in lits]
 if not lits: sys.exit('nema svetlih delova na slici')
+if sum(p.area for p in lits) > 0.7 * SIL.area: warn.append('svetli delovi pokrivaju skoro ceo natpis; probaj režim "Samo obojeni" ili "Tamni delovi"')
 sil_in = SIL.buffer(-0.2)
 openings = unary_union(lits)
 print('natpis %.1f x %.1f mm, svetlih delova: %d' % (W_MM, H_MM, len(lits)))
@@ -93,12 +98,17 @@ def ext(poly, z0, z1):
     ms = []
     for g in parts:
         if g.is_empty or g.area < 0.3: continue
-        m = trimesh.creation.extrude_polygon(g, z1 - z0); m.apply_translation([0, 0, z0]); ms.append(m)
+        try: m = trimesh.creation.extrude_polygon(g.buffer(0), z1 - z0)
+        except Exception: continue
+        if not m.is_volume or m.volume < 1e-3: continue
+        m.apply_translation([0, 0, z0]); ms.append(m)
     return trimesh.util.concatenate(ms) if ms else None
 
 
 def union(*ms):
-    ms = [m for m in ms if m is not None]; r = ms[0]
+    ms = [m for m in ms if m is not None]
+    if not ms: sys.exit('nema geometrije za ovaj deo; probaj drugu sliku ili drugi režim "Šta svetli"')
+    r = ms[0]
     for m in ms[1:]: r = r.union(m, engine='manifold')
     return r
 
