@@ -24,6 +24,7 @@ ap.add_argument('--entry-side', default='left', choices=['left', 'right', 'botto
 ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te strane (od dole / od leve)')
 ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
+ap.add_argument('--pocket-wall', type=float, default=1.8, help='debljina zida kutije za USB-C, mm')
 ap.add_argument('--lit-mask', default=None, help='PNG maska: belo = svetli (preglasava automatiku)')
 ap.add_argument('--ring-gap', type=float, default=2.0, help='koliko su krace pregrade oko svetlih delova od zadnje ploce, mm')
 ap.add_argument('--ring-wall', type=float, default=1.0, help='debljina pregrada oko svetlih delova, mm')
@@ -35,7 +36,7 @@ DEPTH_MIN = BACK + a.hole + 2.0 + FACE + 0.1            # manje od ovoga rupa za
 _raised = DEPTH < DEPTH_MIN - 0.01
 if _raised: DEPTH = DEPTH_MIN
 RW, RGAP = a.ring_wall, a.ring_gap
-TOL, LEDGE, DIFF, PW = 0.15, 1.0, 1.6, 1.8
+TOL, LEDGE, DIFF, PW = 0.15, 1.0, 1.6, a.pocket_wall
 Zf = DEPTH - FACE                       # donja ivica prednje ploče
 MIN_LIT = max(a.strip - 2 * LEDGE + 1.0, 6.0)
 os.makedirs(a.out + '/preview', exist_ok=True); os.makedirs(a.out + '/STL', exist_ok=True)

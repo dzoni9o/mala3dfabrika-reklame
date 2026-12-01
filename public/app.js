@@ -95,6 +95,14 @@ function maskPng() {
   x.putImageData(o, 0, 0); return c.toDataURL('image/png');
 }
 
+// ---------- kvalitet štampe ----------
+const PRESETS = { brzo: [1.2, 0.8, 1.2, 1.2, 1.6], std: [1.2, 0.8, 1.2, 1.6, 2.0], cvrsto: [1.6, 1.0, 1.8, 1.6, 2.0] };
+const QIDS = ['#q_wall', '#q_ring', '#q_pocket', '#q_face', '#q_back'];
+function applyPreset() { const v = PRESETS[$('#preset').value]; if (v) QIDS.forEach((id, i) => { $(id).value = v[i]; }); }
+$('#preset').onchange = applyPreset;
+QIDS.forEach((id) => { $(id).addEventListener('input', () => { $('#preset').value = 'custom'; }); });
+applyPreset();
+
 // ---------- UI ----------
 let mkW = 0, mkH = 0, mkImg = null, mkMask = null;
 function setImage(src, name) { imageData = src; initMarks(src); $('#fname').textContent = name; $('#run').disabled = false; $('#msg').textContent = ''; }
@@ -156,7 +164,8 @@ document.querySelectorAll('[data-v]').forEach((b) => b.onclick = () => view(b.da
 function b64(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
 $('#run').onclick = async () => {
   $('#run').disabled = true; $('#msg').textContent = 'Generišem… (oko 5 sekundi)';
-  const params = { max: $('#max').value, strip: $('#strip').value, hole: $('#hole').value, depth: $('#depth').value, entry_side: side, entry_pos: $('#pos').value, lit_mode: $('#litmode').value };
+  const params = { max: $('#max').value, strip: $('#strip').value, hole: $('#hole').value, depth: $('#depth').value, entry_side: side, entry_pos: $('#pos').value, lit_mode: $('#litmode').value,
+    wall: $('#q_wall').value, ring_wall: $('#q_ring').value, pocket_wall: $('#q_pocket').value, face: $('#q_face').value, back: $('#q_back').value };
   try {
     const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: imageData, mask: maskPng(), params }) });
     const j = await r.json().catch(() => ({ error: 'server nije odgovorio' }));

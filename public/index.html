@@ -30,7 +30,19 @@
       <p class="hint">Automatski: ako je slika uglavnom bela, belo postaje crno telo, a svetle oči, usta i obojeni detalji.</p>
     </section>
     <section class="card">
-      <h2><span>4</span> USB-C ulaz</h2>
+      <h2><span>4</span> Kvalitet štampe</h2>
+      <select id="preset"><option value="brzo">Brzo i tanko (najmanje plastike)</option><option value="std" selected>Standardno</option><option value="cvrsto">Čvrsto (deblji zidovi)</option><option value="custom">Svoje vrednosti</option></select>
+      <div class="grid">
+        <label>Zid po obodu, mm<input id="q_wall" type="number" step="0.1"></label>
+        <label>Pregrade oko svetla, mm<input id="q_ring" type="number" step="0.1"></label>
+        <label>Zid kutije USB-C, mm<input id="q_pocket" type="number" step="0.1"></label>
+        <label>Prednja ploča, mm<input id="q_face" type="number" step="0.1"></label>
+        <label>Zadnja ploča, mm<input id="q_back" type="number" step="0.1"></label>
+      </div>
+      <p class="hint">Tanji zidovi = manje plastike i brža štampa. Za mlaznicu 0,4 mm koristi višekratnike od 0,4 (0,8 / 1,2 / 1,6).</p>
+    </section>
+    <section class="card">
+      <h2><span>5</span> USB-C ulaz</h2>
       <div class="seg" id="side"><button data-s="left" class="on">Levo</button><button data-s="right">Desno</button><button data-s="bottom">Dole</button></div>
       <label class="one">Položaj duž strane<input id="pos" type="range" min="0.1" max="0.9" step="0.05" value="0.5"></label>
       <p class="hint">Kabl ulazi sa strane u uzdignutu zonu zadnje ploče.</p>
