@@ -40,12 +40,9 @@ function explode() {
 }
 function vis() { items.forEach((it) => { it.mesh.visible = it.kind !== 'diffuser' || $('#df').classList.contains('on'); }); }
 
-function flipZ(geo, depth) {   // ogledalo po z + obrnut redosled temena
+function flipZ(geo, depth) {   // vraća rotaciju od 180° oko x ose (y i z menjaju znak), orijentacija trouglova ostaje
   const p = geo.attributes.position.array;
-  for (let i = 0; i < p.length; i += 9) {
-    for (let k = 0; k < 3; k++) { const a = p[i + 3 + k]; p[i + 3 + k] = p[i + 6 + k]; p[i + 6 + k] = a; }
-  }
-  for (let i = 2; i < p.length; i += 3) p[i] = depth - p[i];
+  for (let i = 0; i < p.length; i += 3) { p[i + 1] = -p[i + 1]; p[i + 2] = depth - p[i + 2]; }
   geo.attributes.position.needsUpdate = true;
 }
 function showModel(parts, zipBytes, depth) {

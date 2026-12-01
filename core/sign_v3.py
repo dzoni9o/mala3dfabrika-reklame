@@ -347,7 +347,7 @@ if TUBES: parts.append(dict(file='pregled_sraf.stl', kind='screw', color='#c9ced
 json.dump(parts, open(a.out + '/parts.json', 'w'))
 json.dump(dict(items=items, size=[round(W_MM, 1), round(H_MM, 1), DEPTH]), open(f'{a.out}/preview/manifest.json', 'w'))
 
-sh = shell.copy(); sh.apply_transform(trimesh.transformations.reflection_matrix([0, 0, DEPTH / 2], [0, 0, 1]))
+sh = shell.copy(); sh.apply_transform(trimesh.transformations.rotation_matrix(np.pi, [1, 0, 0], [0, 0, DEPTH / 2]))  # rotacija (ne ogledalo): tekst ostaje čitljiv
 sh.export(a.out + '/STL/Crno_prednja_skoljka_licem_dole.stl'); back.export(a.out + '/STL/Crno_zadnja_ploca.stl')
 for i, d in enumerate(diffs): d.export(f'{a.out}/STL/Difuzor_{i+1}.stl')
 if TUBES:
