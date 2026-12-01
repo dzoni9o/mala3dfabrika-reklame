@@ -64,19 +64,42 @@ function showModel(parts, zipBytes, depth) {
 
 // ---------- UI ----------
 function setImage(src, name) { imageData = src; $('#fname').textContent = name; $('#run').disabled = false; $('#msg').textContent = ''; }
-function fileToPng(f) {   // smanji na 1400 px i zadrži providnost
-  return new Promise((res, rej) => {
-    const img = new Image(); img.onload = () => {
-      const k = Math.min(1, 1400 / Math.max(img.width, img.height)), c = document.createElement('canvas');
-      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); res(c.toDataURL('image/png'));
-    }; img.onerror = rej; img.src = URL.createObjectURL(f);
-  });
+function drawToPng(img, w, h) {   // smanji na 1400 px i zadrži providnost
+  const k = Math.min(1, 1400 / Math.max(w, h)), c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); return c.toDataURL('image/png');
 }
-$('#file').onchange = async (e) => { const f = e.target.files[0]; if (f) setImage(await fileToPng(f), f.name); };
+function loadImg(url) { return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('slika se ne može učitati')); im.src = url; }); }
+async function svgToPng(f) {   // SVG: čitaj dimenzije iz viewBox-a, pa nacrtaj u velikoj rezoluciji
+  let txt = await f.text();
+  const doc = new DOMParser().parseFromString(txt, 'image/svg+xml'), root = doc.documentElement, vb = (root.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
+  let w = vb.length === 4 ? vb[2] : parseFloat(root.getAttribute('width')), h = vb.length === 4 ? vb[3] : parseFloat(root.getAttribute('height'));
+  if (!(w > 0 && h > 0)) { w = 1000; h = 1000; }
+  const k = 1400 / Math.max(w, h); root.setAttribute('width', Math.round(w * k)); root.setAttribute('height', Math.round(h * k));
+  if (!root.getAttribute('viewBox')) root.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' }));
+  const im = await loadImg(url); return drawToPng(im, im.width, im.height);
+}
+async function pdfToPng(f) {   // PDF: prva strana preko pdf.js
+  const pdfjs = await import('https://esm.sh/pdfjs-dist@4.4.168/build/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs';
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise, page = await pdf.getPage(1);
+  const v0 = page.getViewport({ scale: 1 }), v = page.getViewport({ scale: 1400 / Math.max(v0.width, v0.height) }), c = document.createElement('canvas');
+  c.width = Math.round(v.width); c.height = Math.round(v.height); await page.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
+  return c.toDataURL('image/png');   // PDF nema providnost: bela pozadina se tretira kao prazno
+}
+async function fileToPng(f) {
+  const n = f.name.toLowerCase();
+  if (f.type === 'image/svg+xml' || n.endsWith('.svg')) return svgToPng(f);
+  if (f.type === 'application/pdf' || n.endsWith('.pdf')) return pdfToPng(f);
+  const im = await loadImg(URL.createObjectURL(f)); return drawToPng(im, im.width, im.height);
+}
+async function pick(f) { if (!f) return; $('#msg').textContent = 'Učitavam…'; try { setImage(await fileToPng(f), f.name); } catch (e) { $('#msg').textContent = 'Greška: ' + e.message; } }
+$('#file').onchange = (e) => pick(e.target.files[0]);
 const drop = $('#drop');
 ['dragover', 'dragenter'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('on'); }));
 ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('on'); }));
-drop.addEventListener('drop', async (e) => { const f = e.dataTransfer.files[0]; if (f) setImage(await fileToPng(f), f.name); });
+drop.addEventListener('drop', (e) => pick(e.dataTransfer.files[0]));
 function samplePlug() {   // primer: utikač nacrtan na platnu (providna pozadina)
   const c = document.createElement('canvas'); c.width = 600; c.height = 700; const x = c.getContext('2d');
   x.fillStyle = '#111'; x.fillRect(190, 20, 70, 160); x.fillRect(340, 20, 70, 160);
