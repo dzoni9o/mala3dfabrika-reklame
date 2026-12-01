@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { unzipSync, zipSync } from 'fflate';
+import { initPlan, showPlan, planLayout, resetPlan, planMsg } from './plan.js?v=7';
 
 const $ = (s) => document.querySelector(s);
 let imageData = null, side = 'left', lit = false, items = [], center = new THREE.Vector3(), size = new THREE.Vector3(200, 200, 20), zipUrl = null;
@@ -105,7 +106,7 @@ applyPreset();
 
 // ---------- UI ----------
 let mkW = 0, mkH = 0, mkImg = null, mkMask = null;
-function setImage(src, name) { imageData = src; initMarks(src); $('#fname').textContent = name; $('#run').disabled = false; $('#msg').textContent = ''; }
+function setImage(src, name) { imageData = src; initMarks(src); resetPlan(); $('#fname').textContent = name; $('#run').disabled = false; $('#msg').textContent = ''; }
 function drawToPng(img, w, h) {   // smanji na 1400 px i zadrži providnost
   const k = Math.min(1, 1400 / Math.max(w, h)), c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
@@ -167,11 +168,11 @@ $('#run').onclick = async () => {
   const params = { max: $('#max').value, strip: $('#strip').value, hole: $('#hole').value, depth: $('#depth').value, entry_side: side, entry_pos: $('#pos').value, lit_mode: $('#litmode').value,
     wall: $('#q_wall').value, ring_wall: $('#q_ring').value, pocket_wall: $('#q_pocket').value, face: $('#q_face').value, back: $('#q_back').value };
   try {
-    const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: imageData, mask: maskPng(), params }) });
+    const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: imageData, mask: maskPng(), layout: planLayout(+params.max), params }) });
     const j = await r.json().catch(() => ({ error: 'server nije odgovorio' }));
     if (!r.ok) throw new Error(j.error || 'greška');
     const zip = b64(j.zip); showModel(j.parts, zip, +params.depth);
-    $('#plansvg').innerHTML = j.plan_svg;
+    showPlan(j.edit, +params.max);
     const all = unzipSync(zip), keep = {}; for (const k in all) if (!k.startsWith('pregled_')) keep[k] = all[k];   // pregledni fajlovi ne idu u preuzimanje
     if (zipUrl) URL.revokeObjectURL(zipUrl); zipUrl = URL.createObjectURL(new Blob([zipSync(keep)], { type: 'application/zip' }));
     const s = j.stats, rows = s.files.map((f) => `<tr><td>${f.name}</td><td>${f.size[0]} × ${f.size[1]} mm</td><td>${f.cm3} cm³</td></tr>`).join('');
@@ -182,7 +183,8 @@ $('#run').onclick = async () => {
       <p class="hint">Prednja školjka se štampa licem na stolu (fajl „licem_dole“). Difuzori se štampaju ravno, u beloj ili providnoj boji.</p>`;
     $('#msg').innerHTML = (j.ok ? 'Gotovo: svi delovi su zatvoreni i spremni za štampu.' : 'Pažnja: provera mreže nije prošla.') + ' <a href="#" id="toinfo">Preuzmi</a>';
     $('#toinfo').onclick = (e) => { e.preventDefault(); document.querySelector('[data-t=info]').click(); };
-  } catch (e) { $('#msg').textContent = 'Greška: ' + e.message; }
+  } catch (e) { $('#msg').textContent = 'Greška: ' + e.message; planMsg('Greška: ' + e.message); }
   $('#run').disabled = false;
 };
+initPlan({ onApply: () => $('#run').click() });
 resize();

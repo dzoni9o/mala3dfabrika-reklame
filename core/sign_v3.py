@@ -28,6 +28,8 @@ ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te stran
 ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
 ap.add_argument('--pocket-wall', type=float, default=1.8, help='debljina zida kutije za USB-C, mm')
+ap.add_argument('--tubes', default=None, help='JSON [[x,y],...] mm: ručno postavljeni odstojnici (preglasava automatiku)')
+ap.add_argument('--keys', default=None, help='JSON [[x,y],...] mm: ručno postavljene ključaonice')
 ap.add_argument('--lit-mask', default=None, help='PNG maska: belo = svetli (preglasava automatiku)')
 ap.add_argument('--ring-gap', type=float, default=2.0, help='koliko su krace pregrade oko svetlih delova od zadnje ploce, mm')
 ap.add_argument('--ring-wall', type=float, default=1.0, help='debljina pregrada oko svetlih delova, mm')
@@ -157,9 +159,18 @@ def ext(poly, z0, z1):
     ms = []
     for g in parts:
         if g.is_empty or g.area < 0.3: continue
-        try: g = shapely.set_precision(g.buffer(0), 0.01); m = trimesh.creation.extrude_polygon(g, z1 - z0)   # koordinate na 0.01 mm: nema degenerisanih trouglova ni posle STL zaokruživanja
-        except Exception: continue
-        if not m.is_volume or m.volume < 1e-3: continue
+        m = None
+        for fix in (lambda q: shapely.set_precision(q.buffer(0), 0.01),            # koordinate na 0.01 mm: nema degenerisanih trouglova ni posle STL zaokruživanja
+                    lambda q: shapely.set_precision(q.simplify(0.03).buffer(0), 0.01),
+                    lambda q: shapely.set_precision(q.buffer(0.05, join_style=2).buffer(-0.05, join_style=2).simplify(0.05), 0.02)):
+            try:
+                q = fix(g)
+                if q.geom_type != 'Polygon': q = max(getattr(q, 'geoms', []), key=lambda r: r.area, default=None)
+                if q is None or q.is_empty: continue
+                t = trimesh.creation.extrude_polygon(q, z1 - z0)
+                if t.is_volume and t.volume > 1e-3: m = t; break
+            except Exception: continue
+        if m is None: continue
         m.apply_translation([0, 0, z0]); ms.append(m)
     return trimesh.util.concatenate(ms) if ms else None
 
@@ -245,6 +256,14 @@ pocket_in = pocket_out.buffer(-PW)
 pocket_wall = pocket_out.difference(pocket_in)
 pocket_c = pocket_in.centroid
 if Z0['clash']: warn.append('zona za USB-C dodiruje svetli deo, pomeri ulaz')
+_pz = pocket_out.buffer(LEDGE + 0.6)                     # svetli deo ne sme preko kutije za USB-C: taj komad ostaje crn, ostatak dobija svoj difuzor
+if any(p.intersects(_pz) for p in lits):
+    _nl, _nc = [], []
+    for p, c in zip(lits, COLORS):
+        g = p.difference(_pz) if p.intersects(_pz) else p
+        for q in (list(g.geoms) if g.geom_type != 'Polygon' else [g]):
+            if q.geom_type == 'Polygon' and q.area > 4: _nl.append(q); _nc.append(c)
+    lits, COLORS = _nl, _nc; openings = unary_union(lits)
 
 # ---------- žice: najkraće stablo od USB zone do svih svetlih delova ----------
 nodes = [pocket_c] + [p.centroid for p in lits]
@@ -255,23 +274,71 @@ while len(intree) < len(nodes):
 wire_lines = [LineString([nodes[i], nodes[j]]) for i, j in edges]
 wire_zone = unary_union([w.buffer(6.5) for w in wire_lines])
 
-# ---------- ključaonice ----------
-KH_HEAD, KH_SLOT, KH_LEN = 5.0, 2.6, 8.0
+# ---------- ključaonice (zadnja ploča) i odstojnici (cevi sa navojem) ----------
+KH_HEAD, KH_SLOT, KH_LEN = 4.5, 2.3, 8.0                     # rupa 9 mm za glavu šrafa iz zida, prorez 4.6 mm
+TUBE_R = 4.5
+_EMPTY = Point(0, 0).buffer(0)
 
 
 def keyhole(c): return unary_union([c.buffer(KH_HEAD), LineString([(c.x, c.y), (c.x, c.y + KH_LEN)]).buffer(KH_SLOT, cap_style=1)])
 
 
-ring_zone = unary_union([p.buffer(LEDGE + WALL + 5.0) for p in lits])
-step = 3.0
-allowed_k = sil.buffer(-6.0)
+def kh_centers(K):                                          # sva središta za koja cela ključaonica staje u oblast K
+    r = K.buffer(-KH_HEAD)
+    for t in (0, 2, 4, 6, KH_LEN): r = r.intersection(affinity.translate(K.buffer(-KH_SLOT), 0, -t))
+    return r
+
+
+def manual(s):                                              # ručni raspored sa plana (None = automatski)
+    if s is None: return None
+    try: return [Point(float(x), float(y)) for x, y in json.loads(s)][:40]
+    except Exception: warn.append('ručni raspored nije pročitan, koristim automatski'); return None
+
+
+def place(pts, ok, name, mind):                             # ostaje ako je na dozvoljenom mestu, inače se pomera najviše 8 mm, inače se izbacuje
+    out, moved, dropped = [], 0, 0
+    inner = ok.buffer(-0.05)
+    for p in pts:
+        if not ok.contains(p):
+            if inner.is_empty or inner.distance(p) > 8.0: dropped += 1; continue
+            p = nearest_points(inner, p)[0]; moved += 1
+        if any(p.distance(q) < mind for q in out): dropped += 1; continue
+        out.append(p)
+    if moved: warn.append('%s: %d pomereno na najbliže dozvoljeno mesto' % (name, moved))
+    if dropped: warn.append('%s: %d izbačeno (nema mesta ili je preblizu drugom)' % (name, dropped))
+    return out
+
+
+def spread(region, n, mind, step=3.0):                      # n tačaka u oblasti, što dalje jedna od druge (bar mind)
+    if region.is_empty or n <= 0: return []
+    fp = prep(region); bx = region.bounds
+    C = np.array([(x, y) for x in np.arange(bx[0], bx[2] + step, step) for y in np.arange(bx[1], bx[3] + step, step) if fp.contains(Point(x, y))])
+    if not len(C): return []
+    pick = [int(np.argmin(np.hypot(C[:, 0] - SIL.centroid.x, C[:, 1] - SIL.centroid.y)))]
+    while len(pick) < min(n, len(C)):
+        d = np.sqrt(((C[:, None, :] - C[pick][None, :, :]) ** 2).sum(-1)).min(1); j = int(d.argmax())
+        if d[j] < mind: break
+        pick.append(j)
+    return [Point(*C[i]) for i in pick]
+
+
+_lit_all = unary_union(lits)
+_ringfoot = unary_union([p.buffer(LEDGE + RW + 1.0) for p in lits]).difference(_lit_all)   # podnožje pregrada (+1 mm): glava šrafa iz zida ne sme da udari u njih
+K_all = sil.buffer(-(WALL + 1.5)).difference(unary_union([_ringfoot, pocket_out.buffer(2.0)]))
+key_ok = kh_centers(K_all)                                                   # dozvoljeno svuda (i ispod svetlih delova)
+key_dark = kh_centers(K_all.difference(_lit_all.buffer(LEDGE + 0.5)))       # samo ispod crnog dela
+
 KEYS = []
-for avoid in (unary_union([ring_zone, wire_zone, pocket_out.buffer(9)]), unary_union([wire_zone, pocket_out.buffer(9)])):
-    ok_area = prep(allowed_k.difference(avoid)); cand = []
-    for x in np.arange(minx + 8, maxx - 8, step):
-        for y in np.arange(miny + 0.45 * H_MM, maxy - 8, step):
-            if ok_area.contains(keyhole(Point(x, y))): cand.append((x, y))
-    if cand:
+_man_k = manual(a.keys)
+if _man_k is not None: KEYS = place(_man_k, key_ok, 'ključaonice', 2 * KH_HEAD + 6)
+else:
+    for region in (key_dark.difference(wire_zone), key_dark, key_ok):
+        if region.is_empty: continue
+        ok_area = prep(region); cand = []
+        for x in np.arange(minx + 8, maxx - 8, 3.0):
+            for y in np.arange(miny + 0.45 * H_MM, maxy - 8, 3.0):
+                if ok_area.contains(Point(x, y)): cand.append((x, y))
+        if not cand: continue
         lv = {}
         for x, y in cand: lv.setdefault(round(y, 1), []).append(x)
         bestk, bs = None, 1e9
@@ -285,22 +352,22 @@ for avoid in (unary_union([ring_zone, wire_zone, pocket_out.buffer(9)]), unary_u
             top = max(cand, key=lambda q: (q[1], -abs(q[0] - sil.centroid.x))); bestk = [Point(*top)]
             warn.append('našao samo jednu ključaonicu')
         KEYS = bestk; break
-if not KEYS: warn.append('nije nađeno mesto za ključaonice')
-key_zone = unary_union([keyhole(k).buffer(5) for k in KEYS]) if KEYS else Point(0, 0).buffer(0)
+    if not KEYS: warn.append('nije nađeno mesto za ključaonice: postavi ih ručno na Planu ploče')
+if any(keyhole(k).intersects(_lit_all.buffer(LEDGE + 0.5)) for k in KEYS): warn.append('ključaonica je ispod svetlog dela: LED traku zalepi pored nje')
+key_zone = unary_union([keyhole(k).buffer(TUBE_R + 2.5) for k in KEYS]) if KEYS else _EMPTY
 
-# ---------- odstojnici (cevi) ----------
-TUBE_R = 4.5
-free = sil.buffer(-(WALL + TUBE_R + 1.0)).difference(unary_union([p.buffer(LEDGE + WALL + TUBE_R + 1.0) for p in lits] + [pocket_out.buffer(TUBE_R + 2.5), key_zone, wire_zone.buffer(0.5)]))
-fp = prep(free); cand = [(x, y) for x in np.arange(minx, maxx, 4.0) for y in np.arange(miny, maxy, 4.0) if fp.contains(Point(x, y))]
+# odstojnik sme da se spoji sa spoljnim zidom i pregradama; ne sme u svetli deo (difuzor) ni u kutiju za USB-C; upuštena rupa (r 5.2) mora da stane u ploču
+tube_ok = SIL.buffer(-5.6).difference(unary_union([p.buffer(LEDGE + TUBE_R + 0.3) for p in lits] + [pocket_out.buffer(TUBE_R + 1.0)]))
+tube_free = tube_ok.difference(key_zone)
 N = int(min(12, max(4, math.ceil(SIL.area / 4000))))
-TUBES = []
-if len(cand) >= 3:
-    C = np.array(cand); c0 = np.argmin(np.hypot(C[:, 0] - SIL.centroid.x, C[:, 1] - SIL.centroid.y)); pick = [c0]
-    while len(pick) < min(N, len(C)):
-        d = np.sqrt(((C[:, None, :] - C[pick][None, :, :]) ** 2).sum(-1)).min(1); pick.append(int(d.argmax()))
-    TUBES = [Point(*C[i]) for i in pick]
-else: warn.append('nema mesta za odstojnike (%d kandidata)' % len(cand))
-if 0 < len(TUBES) < 4: warn.append('stalo je samo %d odstojnika (treba bar 4 za veliki natpis)' % len(TUBES))
+_man_t = manual(a.tubes)
+if _man_t is not None: TUBES = place(_man_t, tube_free, 'odstojnici', 2 * TUBE_R + 3)
+else:
+    _wire = unary_union([w.buffer(TUBE_R + 2.0) for w in wire_lines])
+    TUBES = spread(tube_free.difference(_wire), N, 2 * TUBE_R + 3)
+    if len(TUBES) < min(N, 4): TUBES = max(TUBES, spread(tube_free, N, 2 * TUBE_R + 3), key=len)
+    if not TUBES: warn.append('nema mesta za odstojnike: šrafovi nemaju gde da uđu (vidi Plan ploče)')
+if 0 < len(TUBES) < 4 and SIL.area > 6000: warn.append('samo %d odstojnika: za ovoliki natpis treba bar 4' % len(TUBES))
 print('odstojnika:', len(TUBES), '| ključaonica:', len(KEYS))
 
 # ---------- prednja ploča ----------
@@ -423,11 +490,17 @@ with zipfile.ZipFile(a.out + '/Beboteka_STL.zip', 'w', zipfile.ZIP_DEFLATED, com
     for f in os.listdir(a.out + '/STL'): z.write(f'{a.out}/STL/{f}', f)
 
 # ---------- plan zadnje ploče (SVG) ----------
-def svg_path(g, fill, op=1.0, stroke=None):
+def svg_d(g):
     d = ''
     for q in ([g] if g.geom_type == 'Polygon' else getattr(g, 'geoms', [])):
+        if q.geom_type != 'Polygon' or q.is_empty: continue
         for ring in [q.exterior] + list(q.interiors):
             d += 'M' + 'L'.join('%.1f %.1f' % (x, -y) for x, y in ring.coords) + 'Z'
+    return d
+
+
+def svg_path(g, fill, op=1.0, stroke=None):
+    d = svg_d(g)
     return '<path d="%s" fill="%s" fill-opacity="%s" fill-rule="evenodd"%s/>' % (d, fill, op, (' stroke="%s" stroke-width="0.6"' % stroke) if stroke else '')
 
 
@@ -437,7 +510,12 @@ el = [svg_path(sil_in, '#2a2a2e'), svg_path(pocket_out, '#4a4a52'), svg_path(poc
 el += [svg_path(p, '#facc15', 0.45) for p in lits]
 el += [svg_path(g, '#fb923c', 0.9) for g in _win_polys]
 el += ['<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#fb923c" stroke-width="0.7" stroke-dasharray="3 2"/>' % (w.coords[0][0], -w.coords[0][1], w.coords[1][0], -w.coords[1][1]) for w in wire_lines]
+el.append('<text x="%.1f" y="%.1f" font-size="7" fill="#facc15" font-family="sans-serif">USB-C Ø%.1f</text>' % (P0[0] + (-38 if n[0] < 0 else 6 if n[0] > 0 else -10), -P0[1] - (6 if n[1] == 0 else -12), a.hole))
+base = list(el)
 el += ['<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#e5e7eb"/><circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="#9ca3af" stroke-width="0.5"/>' % (t.x, -t.y, 1.7, t.x, -t.y, TUBE_R) for t in TUBES]
 el += [svg_path(keyhole(k), '#0b0b0d', 1, '#facc15') for k in KEYS]
-el.append('<text x="%.1f" y="%.1f" font-size="7" fill="#facc15" font-family="sans-serif">USB-C Ø%.1f</text>' % (P0[0] + (-38 if n[0] < 0 else 6 if n[0] > 0 else -10), -P0[1] - (6 if n[1] == 0 else -12), a.hole))
+json.dump(dict(vb=[round(v, 1) for v in vb], base=''.join(base), tube_r=TUBE_R, kh=[KH_HEAD, KH_SLOT, KH_LEN],
+               tube_ok=svg_d(tube_ok.simplify(0.15)), key_ok=svg_d(key_ok.simplify(0.15)),
+               tubes=[[round(t.x, 2), round(-t.y, 2)] for t in TUBES], keys=[[round(k.x, 2), round(-k.y, 2)] for k in KEYS],
+               manual=dict(tubes=_man_t is not None, keys=_man_k is not None)), open(a.out + '/edit.json', 'w'))
 open(a.out + '/plan.svg', 'w').write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="%.1f %.1f %.1f %.1f" style="background:#0b0b0d">%s</svg>' % (*vb, ''.join(el)))

@@ -55,10 +55,18 @@
     <div id="v3d" class="pane on"><canvas id="cv"></canvas><div id="empty">Ovde se pojavljuje 3D model.</div>
       <div class="bar"><button id="lit">Osvetljeno</button><button id="df" class="on">Difuzori</button><span class="sep"></span><span>Rastavi</span><input id="exp" type="range" min="0" max="100" value="0"><span class="sep"></span>
       <button data-v="front">Napred</button><button data-v="iso">Koso</button><button data-v="back">Pozadi</button></div></div>
-    <div id="plan" class="pane"><div id="plansvg"></div></div>
+    <div id="plan" class="pane">
+      <div class="pbar">
+        <div class="seg" id="pmode"><button data-m="tube" class="on">Odstojnici</button><button data-m="key">Ključaonice</button></div>
+        <button id="pundo" title="Poništi">↶</button><button id="pzin" title="Uvećaj">+</button><button id="pzout" title="Umanji">−</button><button id="pfit" title="Ceo plan">⤢</button>
+        <button id="pauto">Automatski</button><button id="papply" class="go">Generiši</button>
+      </div>
+      <div id="phint"></div>
+      <div id="plansvg"></div>
+    </div>
     <div id="mark" class="pane"><div class="mkbar"><span id="mkhint">Klikni na deo slike da svetli (ponovo klikni da skineš). Bez oznaka važi automatski izbor.</span><button id="mkclear" type="button">Obriši oznake</button></div><div class="mkwrap"><canvas id="mk"></canvas></div></div>
     <div id="info" class="pane"><div id="infotxt"></div></div>
   </div>
 </main>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=7"></script>
 </body></html>

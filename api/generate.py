@@ -33,6 +33,12 @@ class handler(BaseHTTPRequestHandler):
                        '--wall', str(clamp(p.get('wall'), *LIMITS['wall'], 1.2)), '--ring-wall', str(clamp(p.get('ring_wall'), *LIMITS['ring_wall'], 0.8)), '--pocket-wall', str(clamp(p.get('pocket_wall'), *LIMITS['pocket_wall'], 1.2)),
                        '--face', str(clamp(p.get('face'), *LIMITS['face'], 1.6)), '--back', str(clamp(p.get('back'), *LIMITS['back'], 2.0))]
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join(q for q in sys.path if q))
+                lay = body.get('layout') if isinstance(body.get('layout'), dict) else {}
+                for key, flag in (('tubes', '--tubes'), ('keys', '--keys')):   # ručni raspored sa Plana ploče, u mm
+                    v = lay.get(key)
+                    if isinstance(v, list):
+                        try: cmd += [flag, json.dumps([[round(float(x), 2), round(float(y), 2)] for x, y in v[:40]])]
+                        except (TypeError, ValueError): pass
                 if body.get('mask'):
                     open(mpath, 'wb').write(base64.b64decode(body['mask'].split(',')[-1])); cmd += ['--lit-mask', mpath]
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=55, env=env)
@@ -42,7 +48,7 @@ class handler(BaseHTTPRequestHandler):
                     return self._send(422, {'error': friendly})
                 res = json.load(open(out + '/result.json'))
                 self._send(200, {'ok': res['ok'], 'stats': res['stats'], 'warnings': res.get('warnings', []),
-                                 'plan_svg': open(out + '/plan.svg').read(), 'parts': json.load(open(out + '/parts.json')),
+                                 'plan_svg': open(out + '/plan.svg').read(), 'edit': json.load(open(out + '/edit.json')), 'parts': json.load(open(out + '/parts.json')),
                                  'zip': base64.b64encode(open(out + '/Beboteka_STL.zip', 'rb').read()).decode()})
         except Exception as e:  # noqa: BLE001
             self._send(500, {'error': 'greška: %s' % e})
