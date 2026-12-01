@@ -7,7 +7,7 @@ python sign_v3.py slika.png izlazni_folder [--max 230] [--entry-side left|right|
 import argparse, json, os, sys, zipfile, math
 import numpy as np, cv2, trimesh
 from shapely.geometry import Polygon, Point, LineString, box
-from shapely.ops import unary_union
+from shapely.ops import unary_union, nearest_points
 from shapely import affinity
 from shapely.prepared import prep
 
@@ -39,6 +39,7 @@ Zf = DEPTH - FACE                       # donja ivica prednje ploče
 MIN_LIT = max(a.strip - 2 * LEDGE + 1.0, 6.0)
 os.makedirs(a.out + '/preview', exist_ok=True); os.makedirs(a.out + '/STL', exist_ok=True)
 warn = []
+warn_img = None
 if _raised: warn.append('debljina povećana na %.1f mm: manje ne dozvoljava rupa za USB-C od %.1f mm' % (DEPTH, a.hole))
 
 # ---------- slika -> siluete ----------
@@ -47,16 +48,29 @@ if im.ndim == 2: im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGRA)
 if im.shape[2] == 3: im = np.dstack([im, np.full(im.shape[:2], 255, np.uint8)])
 rgb = im[:, :, :3]
 if (im[:, :, 3] < 250).any(): solid = im[:, :, 3] > 128
-else: solid = rgb.min(-1) < 235                        # bela pozadina
+else:                                                   # nema providnosti: pozadina = najčešća boja na ivici slike
+    _b = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]).astype(int)
+    _u, _c = np.unique(_b // 8, axis=0, return_counts=True); _bg = np.median(_b[(_b // 8 == _u[_c.argmax()]).all(1)], axis=0)
+    solid = np.abs(rgb.astype(int) - _bg).max(-1) > 40
+    solid = cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
+    if solid.mean() > 0.97: warn_img = 'pozadina slike se ne razlikuje od motiva: natpis je ceo pravougaonik'
+
 _mx, _mn = rgb.max(-1).astype(int), rgb.min(-1).astype(int)
 _whiteish = (_mx > 150) & (_mx - _mn < 60)                                     # belo/svetlo sivo = telo
-_modes = {'bright': _mx > 85, 'color': (_mx - _mn > 60) & (_mx > 85), 'dark': _mx <= 85, 'features': ~_whiteish}
+_dark = (solid & (_mx <= 85)).astype(np.uint8)
+_nl, _lab = cv2.connectedComponents(_dark, connectivity=8)
+_near_bg = cv2.dilate((~solid).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+_edge = np.unique(_lab[_near_bg & (_lab > 0)])
+_iso_dark = (_dark > 0) & ~np.isin(_lab, _edge)                                # tamni delovi koji ne dodiruju ivicu (oči, usta); tamna kontura ostaje telo
+_modes = {'bright': _mx > 85, 'color': (_mx - _mn > 60) & (_mx > 85), 'dark': _mx <= 85,
+          'features': _iso_dark | ((_mx - _mn > 60) & (_mx > 85))}
 MODE = a.lit_mode
-if MODE == 'auto':                                                              # ako je skoro sve belo, belo postaje crno telo
-    MODE = 'features' if (solid & _modes['bright']).sum() > 0.7 * max(solid.sum(), 1) else 'bright'
+if MODE == 'auto':                                                              # dosta belog: belo = crno telo, svetle obojeni i izolovani tamni detalji
+    MODE = 'features' if (solid & _whiteish).sum() > 0.4 * max(solid.sum(), 1) else 'bright'
     if MODE == 'features': print('auto: belo se tretira kao telo (crno), svetle ostali detalji')
 lit_m = (solid & _modes[MODE]).astype(np.uint8) * 255
 sil_m = solid.astype(np.uint8) * 255
+if solid.sum() < 50: sys.exit('na slici nema prepoznatljivog motiva (cela slika je jedne boje)')
 ys, xs = np.where(solid); x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
 mm = a.max / max(x1 - x0, y1 - y0)
 
@@ -77,8 +91,15 @@ def tomm(p):
 
 
 sil = unary_union([tomm(p) for p in polys(sil_m, 300)]).buffer(0.5).buffer(-0.5)
-if sil.geom_type != 'Polygon':
-    warn.append('natpis ima %d odvojenih delova; generator ih još ne spaja (svaki treba svoju ploču)' % len(sil.geoms))
+if warn_img: warn.append(warn_img)
+if sil.geom_type != 'Polygon':                          # odvojeni delovi: spoji ih mostovima (najkraće stablo)
+    comps = list(sil.geoms); joined, rest, bridges = [comps[0]], comps[1:], []
+    while rest:
+        U = unary_union(joined); r = min(rest, key=lambda g: U.distance(g)); p1, p2 = nearest_points(U, r)
+        bridges.append(LineString([p1, p2]).buffer(6.0)); joined.append(r); rest.remove(r)
+    sil = unary_union(comps + bridges).buffer(0.5).buffer(-0.5)
+    if sil.geom_type != 'Polygon': sil = max(sil.geoms, key=lambda g: g.area)
+    warn.append('natpis ima %d odvojenih delova: spojeni su mostovima od 12 mm da bi ploča bila jedan komad' % len(comps))
 SIL = sil
 W_MM, H_MM = SIL.bounds[2] - SIL.bounds[0], SIL.bounds[3] - SIL.bounds[1]
 if max(W_MM, H_MM) > 250: warn.append('natpis je veći od 250 mm: ne staje na sto štampača A1 u jednom komadu (deljenje na delove još nije dodato)')
@@ -97,7 +118,11 @@ for _p in _src:
     if max(_r, _gg, _b) < 90: _r, _gg, _b = 255, 244, 200      # tamni detalji svetle toplo belom
     lits.append(_g); COLORS.append('#%02x%02x%02x' % (_r, _gg, _b))
 lits = [max(g.geoms, key=lambda q: q.area) if g.geom_type != 'Polygon' else g for g in lits]
-if not lits: sys.exit('nema svetlih delova na slici')
+if not lits:                                           # ništa nije prepoznato kao svetlo: ceo natpis svetli
+    _g = SIL.buffer(-WALL - LEDGE)
+    if _g.geom_type != 'Polygon': _g = max(_g.geoms, key=lambda q: q.area)
+    lits, COLORS = [_g], ['#fff4c8']
+    warn.append('na slici nije nađen svetao detalj: ceo natpis svetli (probaj drugi režim „Šta svetli“)')
 if sum(p.area for p in lits) > 0.7 * SIL.area: warn.append('svetli delovi pokrivaju skoro ceo natpis; probaj režim "Samo obojeni" ili "Tamni delovi"')
 sil_in = SIL.buffer(-0.2)
 openings = unary_union(lits)
@@ -156,25 +181,48 @@ def thread_mesh(rmaj, rmin, pitch, z0, z1, taper=0.0, nth=40, dz=0.25):
 
 # ---------- USB-C zona (uzdignuta) ----------
 minx, miny, maxx, maxy = SIL.bounds
-if a.entry_side == 'bottom':
-    ex = minx + a.entry_pos * (maxx - minx); n = np.array([0.0, -1.0])
-    seg = SIL.intersection(LineString([(ex, miny - 5), (ex, maxy + 5)]))
-    P0 = np.array([ex, seg.bounds[1]])
-else:
-    ey = miny + a.entry_pos * (maxy - miny)
-    seg = SIL.intersection(LineString([(minx - 5, ey), (maxx + 5, ey)]))
-    if seg.is_empty: sys.exit('na toj visini nema natpisa, promeni --entry-pos')
-    if a.entry_side == 'left': P0 = np.array([seg.bounds[0], ey]); n = np.array([-1.0, 0.0])
-    else: P0 = np.array([seg.bounds[2], ey]); n = np.array([1.0, 0.0])
-v = np.array([-n[1], n[0]])
-rect = Polygon([tuple(P0 + t * v - s * n) for t, s in [(-a.pocket_width / 2, -1.5), (a.pocket_width / 2, -1.5), (a.pocket_width / 2, a.pocket_depth), (-a.pocket_width / 2, a.pocket_depth)]])
-pocket_out = rect.intersection(sil_in).buffer(-2).buffer(2)
-if pocket_out.geom_type != 'Polygon': pocket_out = max(pocket_out.geoms, key=lambda q: q.area)
-if pocket_out.area < 0.8 * rect.area: warn.append('zona za USB-C ne staje cela u natpis (%.0f%%), pomeri ulaz' % (100 * pocket_out.area / rect.area))
+
+
+def make_zone(pos, side):
+    if side == 'bottom':
+        ex = minx + pos * (maxx - minx); n = np.array([0.0, -1.0])
+        seg = SIL.intersection(LineString([(ex, miny - 5), (ex, maxy + 5)]))
+        if seg.is_empty: return None
+        P0 = np.array([ex, seg.bounds[1]])
+    else:
+        ey = miny + pos * (maxy - miny)
+        seg = SIL.intersection(LineString([(minx - 5, ey), (maxx + 5, ey)]))
+        if seg.is_empty: return None
+        if side == 'left': P0 = np.array([seg.bounds[0], ey]); n = np.array([-1.0, 0.0])
+        else: P0 = np.array([seg.bounds[2], ey]); n = np.array([1.0, 0.0])
+    v = np.array([-n[1], n[0]])
+    rect = Polygon([tuple(P0 + t * v - s_ * n) for t, s_ in [(-a.pocket_width / 2, -1.5), (a.pocket_width / 2, -1.5), (a.pocket_width / 2, a.pocket_depth), (-a.pocket_width / 2, a.pocket_depth)]])
+    po = rect.intersection(sil_in).buffer(-2).buffer(2)
+    if po.is_empty: return None
+    if po.geom_type != 'Polygon': po = max(po.geoms, key=lambda q: q.area)
+    fit = po.area / rect.area; clash = po.intersects(openings.buffer(LEDGE + WALL + 1))
+    return dict(P0=P0, n=n, v=v, rect=rect, po=po, fit=fit, clash=clash)
+
+
+# traži ulaz najbliži traženom položaju gde kutija staje cela i ne dodiruje svetao deo
+_cands = sorted([round(0.05 + 0.025 * k, 3) for k in range(0, 37)], key=lambda q: abs(q - a.entry_pos))
+_zones = []
+for _side in [a.entry_side] + [x for x in ('left', 'right', 'bottom') if x != a.entry_side]:
+    _zones = [(q, z) for q, z in ((q, make_zone(q, _side)) for q in _cands) if z]
+    if _zones:
+        if _side != a.entry_side: warn.append('na izabranoj strani nema mesta za USB-C: ulaz je na strani „%s“' % {'left': 'levo', 'right': 'desno', 'bottom': 'dole'}[_side])
+        break
+if not _zones: sys.exit('nigde na natpisu nema mesta za USB-C ulaz')
+_good = [(q, z) for q, z in _zones if z['fit'] >= 0.88 and not z['clash']]
+if _good: _q, Z0 = _good[0]
+else: _q, Z0 = max(_zones, key=lambda t: (t[1]['fit'] - 0.5 * t[1]['clash']))
+if abs(_q - a.entry_pos) > 0.01: warn.append('USB-C ulaz pomeren na %d%% duž strane da bi kutija stala' % round(100 * _q))
+P0, n, v, rect, pocket_out = Z0['P0'], Z0['n'], Z0['v'], Z0['rect'], Z0['po']
+if Z0['fit'] < 0.8: warn.append('zona za USB-C ne staje cela u natpis (%.0f%%), pomeri ulaz' % (100 * Z0['fit']))
 pocket_in = pocket_out.buffer(-PW)
 pocket_wall = pocket_out.difference(pocket_in)
 pocket_c = pocket_in.centroid
-if pocket_out.intersects(openings.buffer(LEDGE + WALL + 1)): warn.append('zona za USB-C dodiruje svetli deo, pomeri ulaz')
+if Z0['clash']: warn.append('zona za USB-C dodiruje svetli deo, pomeri ulaz')
 
 # ---------- žice: najkraće stablo od USB zone do svih svetlih delova ----------
 nodes = [pocket_c] + [p.centroid for p in lits]

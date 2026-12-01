@@ -32,7 +32,10 @@ class handler(BaseHTTPRequestHandler):
                        '--entry-side', side, '--lit-mode', (p.get('lit_mode') if p.get('lit_mode') in ('auto', 'bright', 'color', 'dark', 'features') else 'auto'), '--entry-pos', str(clamp(p.get('entry_pos'), *LIMITS['entry_pos'], 0.5))]
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join(q for q in sys.path if q))
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=55, env=env)
-                if r.returncode != 0: return self._send(422, {'error': (r.stderr or r.stdout)[-400:].strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else 'greška'})
+                if r.returncode != 0:
+                    last = ((r.stderr or r.stdout).strip().splitlines() or ['greška'])[-1][-300:]
+                    friendly = last if not any(k in last for k in ('Error', 'Exception', 'Traceback')) else 'Ovu sliku generator nije mogao da obradi (%s). Probaj drugi režim „Šta svetli“ ili drugu sliku.' % last
+                    return self._send(422, {'error': friendly})
                 res = json.load(open(out + '/result.json'))
                 self._send(200, {'ok': res['ok'], 'stats': res['stats'], 'warnings': res.get('warnings', []),
                                  'plan_svg': open(out + '/plan.svg').read(), 'parts': json.load(open(out + '/parts.json')),
