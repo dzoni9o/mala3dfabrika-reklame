@@ -168,7 +168,7 @@ def cyl(x, y, z0, z1, r, ax='z', sec=32):
 
 
 # ---------- plastični šraf (navoj) ----------
-S_MAJ, S_MIN, S_PITCH, S_CL, S_LEN = 2.2, 1.7, 1.6, 0.35, 10.0       # veliki/mali poluprečnik, korak, zazor navoja u cevi, dužina navoja
+S_MAJ, S_MIN, S_PITCH, S_CL, S_LEN = 2.2, 1.7, 1.6, 0.4, 10.0       # veliki/mali poluprečnik, korak, zazor navoja u cevi, dužina navoja
 
 
 def thread_mesh(rmaj, rmin, pitch, z0, z1, taper=0.0, nth=40, dz=0.25):
@@ -315,6 +315,10 @@ back = union(ext(plate_poly, 0, BACK), ext(pocket_wall, BACK, Zf - 0.1))
 for g in _win_polys:
     _w = ext(g.buffer(0.2), BACK - 0.01, BACK + WIN_H)
     if _w is not None: back = sub(back, _w)
+_mark = ring_walls.buffer(0.2).intersection(plate_poly) if ring_walls is not None and not ring_walls.is_empty else None   # utisnuta oznaka gde staju unutrašnji zidovi
+if _mark is not None and not _mark.is_empty:
+    _g = ext(_mark, BACK - 0.4, BACK + 0.01)
+    if _g is not None: back = sub(back, _g)
 zc = (BACK + Zf) / 2
 hole = trimesh.creation.cylinder(radius=a.hole / 2, height=PW + 6, sections=64)
 hole.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
