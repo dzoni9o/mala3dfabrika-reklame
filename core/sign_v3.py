@@ -133,6 +133,27 @@ def cyl(x, y, z0, z1, r, ax='z', sec=32):
     c.apply_translation([x, y, 0]); return c
 
 
+# ---------- plastični šraf (navoj) ----------
+S_MAJ, S_MIN, S_PITCH, S_CL, S_LEN = 2.2, 1.7, 1.6, 0.35, 10.0       # veliki/mali poluprečnik, korak, zazor navoja u cevi, dužina navoja
+
+
+def thread_mesh(rmaj, rmin, pitch, z0, z1, taper=0.0, nth=40, dz=0.25):
+    zs = np.arange(z0, z1, dz); zs = np.append(zs, z1)
+    th = np.linspace(0, 2 * np.pi, nth, endpoint=False); TH, Z = np.meshgrid(th, zs)
+    phi = (TH / (2 * np.pi) - (Z - z0) / pitch) % 1.0; d = np.minimum(phi, 1 - phi)
+    R = rmin + (rmaj - rmin) * np.clip((0.30 - d) / 0.12, 0, 1)
+    if taper: R = R * np.minimum(1.0, 0.55 + 0.45 * (z1 - Z) / taper)
+    V = np.column_stack([(R * np.cos(TH)).ravel(), (R * np.sin(TH)).ravel(), Z.ravel(), ]); nz = len(zs)
+    V = np.vstack([V, [0, 0, z0], [0, 0, z1]]); c0, c1 = nz * nth, nz * nth + 1
+    j, i = np.meshgrid(np.arange(nz - 1), np.arange(nth), indexing='ij'); j, i = j.ravel(), i.ravel()
+    a, b, c, e = j * nth + i, j * nth + (i + 1) % nth, (j + 1) * nth + i, (j + 1) * nth + (i + 1) % nth
+    F = np.vstack([np.column_stack([a, b, e]), np.column_stack([a, e, c]),
+                   np.column_stack([np.full(nth, c0), (np.arange(nth) + 1) % nth, np.arange(nth)]),
+                   np.column_stack([np.full(nth, c1), (nz - 1) * nth + np.arange(nth), (nz - 1) * nth + (np.arange(nth) + 1) % nth])])
+    m = trimesh.Trimesh(V, F, process=True); trimesh.repair.fix_normals(m)
+    return m
+
+
 # ---------- USB-C zona (uzdignuta) ----------
 minx, miny, maxx, maxy = SIL.bounds
 if a.entry_side == 'bottom':
@@ -198,10 +219,10 @@ if not KEYS: warn.append('nije nađeno mesto za ključaonice')
 key_zone = unary_union([keyhole(k).buffer(5) for k in KEYS]) if KEYS else Point(0, 0).buffer(0)
 
 # ---------- odstojnici (cevi) ----------
-TUBE_R, BORE_R = 4.0, 1.3
+TUBE_R = 4.5
 free = sil.buffer(-(WALL + TUBE_R + 1.0)).difference(unary_union([p.buffer(LEDGE + WALL + TUBE_R + 1.0) for p in lits] + [pocket_out.buffer(TUBE_R + 2.5), key_zone, wire_zone.buffer(0.5)]))
 fp = prep(free); cand = [(x, y) for x in np.arange(minx, maxx, 4.0) for y in np.arange(miny, maxy, 4.0) if fp.contains(Point(x, y))]
-N = int(min(9, max(3, math.ceil(SIL.area / 5500))))
+N = int(min(12, max(4, math.ceil(SIL.area / 4000))))
 TUBES = []
 if len(cand) >= 3:
     C = np.array(cand); c0 = np.argmin(np.hypot(C[:, 0] - SIL.centroid.x, C[:, 1] - SIL.centroid.y)); pick = [c0]
@@ -209,6 +230,7 @@ if len(cand) >= 3:
         d = np.sqrt(((C[:, None, :] - C[pick][None, :, :]) ** 2).sum(-1)).min(1); pick.append(int(d.argmax()))
     TUBES = [Point(*C[i]) for i in pick]
 else: warn.append('nema mesta za odstojnike (%d kandidata)' % len(cand))
+if 0 < len(TUBES) < 4: warn.append('stalo je samo %d odstojnika (treba bar 4 za veliki natpis)' % len(TUBES))
 print('odstojnika:', len(TUBES), '| ključaonica:', len(KEYS))
 
 # ---------- prednja ploča ----------
@@ -219,10 +241,13 @@ walls = outline.difference(openings).difference(pocket_out.buffer(0.3))
 ring_walls = rings.difference(openings).difference(pocket_out.buffer(0.3))
 tubes_poly = unary_union([t.buffer(TUBE_R) for t in TUBES]) if TUBES else None
 shell = union(ext(face, Zf, DEPTH), ext(walls, BACK, Zf), ext(ring_walls, BACK + RGAP, Zf), ext(tubes_poly, BACK, Zf) if tubes_poly is not None else None)
-for t in TUBES: shell = sub(shell, cyl(t.x, t.y, BACK - 0.01, BACK + 12, BORE_R, sec=24))
+if TUBES:
+    _nut = thread_mesh(S_MAJ + S_CL, S_MIN + S_CL, S_PITCH, BACK - 0.01, BACK + S_LEN + 0.6)
+    for t in TUBES:
+        _n = _nut.copy(); _n.apply_translation([t.x, t.y, 0]); shell = sub(shell, _n)
 
 # ---------- zadnja ploča ----------
-holes = [t.buffer(1.7) for t in TUBES]
+holes = [t.buffer(2.5) for t in TUBES]
 plate_poly = sil_in.difference(unary_union(holes + [keyhole(k) for k in KEYS]) if (holes or KEYS) else Point(0, 0).buffer(0))
 back = union(ext(plate_poly, 0, BACK), ext(pocket_wall, BACK, Zf - 0.1))
 zc = (BACK + Zf) / 2
@@ -232,9 +257,12 @@ ang = math.atan2(n[1], n[0]); hole.apply_transform(trimesh.transformations.rotat
 hole.apply_translation([P0[0] - n[0] * (PW / 2 - 1.5), P0[1] - n[1] * (PW / 2 - 1.5), zc])
 back = sub(back, hole)
 for t in TUBES:                                               # upuštene rupe za šrafove
-    cone = trimesh.creation.cone(radius=3.3, height=3.3, sections=32); cone.apply_translation([t.x, t.y, -0.001]); back = sub(back, cone)
+    cone = trimesh.creation.revolve(np.array([[0, -0.01], [5.21, -0.01], [2.49, BACK + 0.01], [0, BACK + 0.01]]), sections=48); cone.apply_translation([t.x, t.y, 0]); back = sub(back, cone)
 
 diffs = [ext(p.buffer(LEDGE - TOL), Zf - DIFF, Zf) for p in lits]
+head = trimesh.creation.revolve(np.array([[0, 0], [4.9, 0], [S_MAJ, BACK], [0, BACK]]), sections=48)
+shaft = thread_mesh(S_MAJ, S_MIN, S_PITCH, BACK - 0.4, BACK + S_LEN, taper=1.2)
+screw = union(head, shaft); slot = trimesh.creation.box([8.0, 1.2, 1.4]); slot.apply_translation([0, 0, 0.6]); screw = sub(screw, slot)
 
 # ---------- izlaz ----------
 items = []
@@ -244,25 +272,32 @@ def save(name, m, kind, color, label):
     m.export(f'{a.out}/preview/{name}'); items.append(dict(file=name, kind=kind, color=color, label=label))
 
 
+if TUBES: screw.export(f'{a.out}/preview/pregled_sraf.stl')
 save('Crno_prednja_skoljka.stl', shell, 'black', '#1b1b1d', 'skoljka_1_')
 save('Crno_zadnja_ploca.stl', back, 'black', '#2a2a2e', 'ploca_2_')
 for i, p in enumerate(lits):
     save(f'{i+1:02d}_difuzor.stl', diffs[i], 'diffuser', COLORS[i], f'difuzor_{i+1}')
 parts = [dict(file='Crno_prednja_skoljka_licem_dole.stl', kind='black', color='#1b1b1d', label='skoljka', flipz=DEPTH), dict(file='Crno_zadnja_ploca.stl', kind='black', color='#2a2a2e', label='ploca', flipz=0)] + [dict(file=f'Difuzor_{i+1}.stl', kind='diffuser', color=items[2 + i]['color'], label=f'difuzor_{i+1}', flipz=0) for i in range(len(lits))]
+if TUBES: parts.append(dict(file='pregled_sraf.stl', kind='screw', color='#c9ced6', label='sraf', flipz=0, positions=[[round(t.x, 2), round(t.y, 2)] for t in TUBES]))
 json.dump(parts, open(a.out + '/parts.json', 'w'))
 json.dump(dict(items=items, size=[round(W_MM, 1), round(H_MM, 1), DEPTH]), open(f'{a.out}/preview/manifest.json', 'w'))
 
 sh = shell.copy(); sh.apply_transform(trimesh.transformations.reflection_matrix([0, 0, DEPTH / 2], [0, 0, 1]))
 sh.export(a.out + '/STL/Crno_prednja_skoljka_licem_dole.stl'); back.export(a.out + '/STL/Crno_zadnja_ploca.stl')
 for i, d in enumerate(diffs): d.export(f'{a.out}/STL/Difuzor_{i+1}.stl')
+if TUBES:
+    _row = []
+    for k in range(len(TUBES)): _c = screw.copy(); _c.apply_translation([k * 11.0, 0, 0]); _row.append(_c)
+    trimesh.util.concatenate(_row).export(f'{a.out}/STL/Plasticni_srafovi_{len(TUBES)}x.stl')
+    screw.export(f'{a.out}/STL/pregled_sraf.stl')
 black = shell.volume + back.volume
 strip_m = sum(p.area for p in lits) / (a.strip + 2) / 1000
-ok = all(m.is_watertight for m in [shell, back] + diffs)
-stats = dict(black_cm3=round(black / 1000, 1), black_g=round(black / 1000 * 1.24), strip_m=round(strip_m, 2), spacers=len(TUBES), keyholes=len(KEYS),
+ok = all(m.is_watertight for m in [shell, back, screw] + diffs)
+stats = dict(black_cm3=round(black / 1000, 1), black_g=round(black / 1000 * 1.24), strip_m=round(strip_m, 2), spacers=len(TUBES), screws=len(TUBES), keyholes=len(KEYS),
              files=[dict(name=nm, size=[round(float(q), 1) for q in m.extents[:2]], cm3=round(m.volume / 1000, 1)) for nm, m in [('Crno_prednja_skoljka', shell), ('Crno_zadnja_ploca', back)]])
 print(stats, 'watertight:', ok, 'upozorenja:', warn)
 json.dump(dict(ok=bool(ok), stats=stats, warnings=warn), open(a.out + '/result.json', 'w'), default=float)
-with zipfile.ZipFile(a.out + '/Beboteka_STL.zip', 'w') as z:
+with zipfile.ZipFile(a.out + '/Beboteka_STL.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for f in os.listdir(a.out + '/STL'): z.write(f'{a.out}/STL/{f}', f)
 
 # ---------- plan zadnje ploče (SVG) ----------

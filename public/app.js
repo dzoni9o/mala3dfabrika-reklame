@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { unzipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
 
 const $ = (s) => document.querySelector(s);
 let imageData = null, side = 'left', lit = false, items = [], center = new THREE.Vector3(), size = new THREE.Vector3(200, 200, 20), zipUrl = null;
@@ -36,7 +36,7 @@ function look() {
 }
 function explode() {
   const t = +$('#exp').value / 100;
-  items.forEach((it) => { it.mesh.position.z = it.kind === 'diffuser' ? 30 * t : it.label === 'ploca' ? -55 * t : 0; });
+  items.forEach((it) => { it.mesh.position.z = it.kind === 'diffuser' ? 30 * t : it.label === 'ploca' ? -55 * t : it.label === 'sraf' ? -85 * t : 0; });
 }
 function vis() { items.forEach((it) => { it.mesh.visible = it.kind !== 'diffuser' || $('#df').classList.contains('on'); }); }
 
@@ -56,7 +56,10 @@ function showModel(parts, zipBytes, depth) {
     if (p.flipz) flipZ(geo, p.flipz);
     geo.computeVertexNormals(); geo.computeBoundingBox(); box.union(geo.boundingBox);
     const mat = new THREE.MeshStandardMaterial({ color: p.color, roughness: p.kind === 'diffuser' ? 0.35 : 0.6, metalness: 0.05 });
-    const mesh = new THREE.Mesh(geo, mat); group.add(mesh); items.push({ mesh, kind: p.kind, color: p.color, label: p.label.replace(/_\d+$/, '') });
+    for (const pos of (p.positions || [null])) {   // šrafovi: jedan model postavljen na svako mesto odstojnika
+      const mesh = new THREE.Mesh(geo, mat.clone()); if (pos) mesh.position.set(pos[0], pos[1], 0);
+      group.add(mesh); items.push({ mesh, kind: p.kind, color: p.color, label: p.label.replace(/_\d+$/, '') });
+    }
   }
   box.getCenter(center); box.getSize(size); $('#empty').style.display = 'none';
   resize(); view('front'); look(); vis(); explode();
@@ -129,11 +132,12 @@ $('#run').onclick = async () => {
     if (!r.ok) throw new Error(j.error || 'greška');
     const zip = b64(j.zip); showModel(j.parts, zip, +params.depth);
     $('#plansvg').innerHTML = j.plan_svg;
-    if (zipUrl) URL.revokeObjectURL(zipUrl); zipUrl = URL.createObjectURL(new Blob([zip], { type: 'application/zip' }));
+    const all = unzipSync(zip), keep = {}; for (const k in all) if (!k.startsWith('pregled_')) keep[k] = all[k];   // pregledni fajlovi ne idu u preuzimanje
+    if (zipUrl) URL.revokeObjectURL(zipUrl); zipUrl = URL.createObjectURL(new Blob([zipSync(keep)], { type: 'application/zip' }));
     const s = j.stats, rows = s.files.map((f) => `<tr><td>${f.name}</td><td>${f.size[0]} × ${f.size[1]} mm</td><td>${f.cm3} cm³</td></tr>`).join('');
     $('#infotxt').innerHTML = `<a class="dl" href="${zipUrl}" download="mala3dfabrika_reklama.zip">Preuzmi STL (zip)</a>
       ${(j.warnings || []).map((w) => `<div class="warn">${w}</div>`).join('')}
-      <p>Crnog materijala: <b>${s.black_cm3} cm³ ≈ ${s.black_g} g</b> PLA · LED trake treba oko <b>${s.strip_m} m</b> · odstojnika: <b>${s.spacers}</b> (šraf 3×14 mm sa zadnje strane) · ključaonica: <b>${s.keyholes}</b></p>
+      <p>Crnog materijala: <b>${s.black_cm3} cm³ ≈ ${s.black_g} g</b> PLA · LED trake treba oko <b>${s.strip_m} m</b> · odstojnika: <b>${s.spacers}</b> (plastični šrafovi sa navojem su u fajlu Plasticni_srafovi_${s.screws}x.stl, ulaze sa zadnje strane odvijačem) · ključaonica: <b>${s.keyholes}</b></p>
       <table>${rows}</table>
       <p class="hint">Prednja školjka se štampa licem na stolu (fajl „licem_dole“). Difuzori se štampaju ravno, u beloj ili providnoj boji.</p>`;
     $('#msg').innerHTML = (j.ok ? 'Gotovo: svi delovi su zatvoreni i spremni za štampu.' : 'Pažnja: provera mreže nije prošla.') + ' <a href="#" id="toinfo">Preuzmi</a>';
