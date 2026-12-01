@@ -249,7 +249,15 @@ if TUBES:
 # ---------- zadnja ploča ----------
 holes = [t.buffer(2.5) for t in TUBES]
 plate_poly = sil_in.difference(unary_union(holes + [keyhole(k) for k in KEYS]) if (holes or KEYS) else Point(0, 0).buffer(0))
+WIN_W, WIN_H = 7.0, 6.0                                      # prozori u zidu kutije za žice: širina i visina od ploče
+_win_polys = [LineString([nodes[i], nodes[j]]).buffer(WIN_W / 2, cap_style=2).intersection(pocket_wall) for i, j in edges if i == 0]
+_win_polys = [g for g in _win_polys if not g.is_empty and g.area > 1.0]
+if not _win_polys: warn.append('nema prozora za žice u kutiji za USB-C')
+pocket_wall_cut = pocket_wall
 back = union(ext(plate_poly, 0, BACK), ext(pocket_wall, BACK, Zf - 0.1))
+for g in _win_polys:
+    _w = ext(g.buffer(0.2), BACK - 0.01, BACK + WIN_H)
+    if _w is not None: back = sub(back, _w)
 zc = (BACK + Zf) / 2
 hole = trimesh.creation.cylinder(radius=a.hole / 2, height=PW + 6, sections=64)
 hole.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
@@ -313,6 +321,7 @@ PAD = 40
 vb = (minx - PAD, -(maxy + 12), (maxx - minx) + 2 * PAD, (maxy - miny) + 24)
 el = [svg_path(sil_in, '#2a2a2e'), svg_path(pocket_out, '#4a4a52'), svg_path(pocket_in, '#2a2a2e')]
 el += [svg_path(p, '#facc15', 0.45) for p in lits]
+el += [svg_path(g, '#fb923c', 0.9) for g in _win_polys]
 el += ['<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#fb923c" stroke-width="0.7" stroke-dasharray="3 2"/>' % (w.coords[0][0], -w.coords[0][1], w.coords[1][0], -w.coords[1][1]) for w in wire_lines]
 el += ['<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#e5e7eb"/><circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="#9ca3af" stroke-width="0.5"/>' % (t.x, -t.y, 1.7, t.x, -t.y, TUBE_R) for t in TUBES]
 el += [svg_path(keyhole(k), '#0b0b0d', 1, '#facc15') for k in KEYS]
