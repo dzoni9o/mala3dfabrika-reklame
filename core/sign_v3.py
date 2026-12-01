@@ -4,6 +4,9 @@
 
 python sign_v3.py slika.png izlazni_folder [--max 230] [--entry-side left|right|bottom] [--entry-pos 0.5] ...
 """
+import io
+import itertools
+import shapely
 import argparse, json, os, sys, zipfile, math
 import numpy as np, cv2, trimesh
 from shapely.geometry import Polygon, Point, LineString, box
@@ -134,6 +137,15 @@ if not lits:                                           # ništa nije prepoznato 
     lits, COLORS = [_g], ['#fff4c8']
     warn.append('na slici nije nađen svetao detalj: ceo natpis svetli (probaj drugi režim „Šta svetli“)')
 if sum(p.area for p in lits) > 0.7 * SIL.area: warn.append('svetli delovi pokrivaju skoro ceo natpis; probaj režim "Samo obojeni" ili "Tamni delovi"')
+_D = 2 * (LEDGE - TOL) + 0.25                           # najmanji razmak između svetlih delova: difuzori (ispod prednje ploče) se ne smeju dodirivati
+_order = sorted(range(len(lits)), key=lambda i: -lits[i].area); _done, _nl, _nc, _cut = [], [], [], 0
+for i in _order:
+    g = lits[i].difference(unary_union(_done).buffer(_D)) if _done else lits[i]
+    if g.area < lits[i].area - 0.5: _cut += 1
+    for q in (list(g.geoms) if g.geom_type != 'Polygon' else [g]):
+        if q.geom_type == 'Polygon' and q.area > 4: _nl.append(q); _nc.append(COLORS[i]); _done.append(q)
+if _cut: warn.append('%d svetlih delova je blizu susednog; razmak je povećan na %.1f mm (da se difuzori ne preklapaju)' % (_cut, _D))
+lits, COLORS = _nl, _nc
 sil_in = SIL.buffer(-0.2)
 openings = unary_union(lits)
 print('natpis %.1f x %.1f mm, svetlih delova: %d' % (W_MM, H_MM, len(lits)))
@@ -145,7 +157,7 @@ def ext(poly, z0, z1):
     ms = []
     for g in parts:
         if g.is_empty or g.area < 0.3: continue
-        try: m = trimesh.creation.extrude_polygon(g.buffer(0), z1 - z0)
+        try: g = shapely.set_precision(g.buffer(0), 0.01); m = trimesh.creation.extrude_polygon(g, z1 - z0)   # koordinate na 0.01 mm: nema degenerisanih trouglova ni posle STL zaokruživanja
         except Exception: continue
         if not m.is_volume or m.volume < 1e-3: continue
         m.apply_translation([0, 0, z0]); ms.append(m)
@@ -172,10 +184,10 @@ def cyl(x, y, z0, z1, r, ax='z', sec=32):
 S_MAJ, S_MIN, S_PITCH, S_CL, S_LEN = 2.2, 1.7, 1.6, 0.4, 10.0       # veliki/mali poluprečnik, korak, zazor navoja u cevi, dužina navoja
 
 
-def thread_mesh(rmaj, rmin, pitch, z0, z1, taper=0.0, nth=40, dz=0.25):
+def thread_mesh(rmaj, rmin, pitch, z0, z1, taper=0.0, nth=40, dz=0.25, zref=None):
     zs = np.arange(z0, z1, dz); zs = np.append(zs, z1)
     th = np.linspace(0, 2 * np.pi, nth, endpoint=False); TH, Z = np.meshgrid(th, zs)
-    phi = (TH / (2 * np.pi) - (Z - z0) / pitch) % 1.0; d = np.minimum(phi, 1 - phi)
+    phi = (TH / (2 * np.pi) - (Z - (z0 if zref is None else zref)) / pitch) % 1.0; d = np.minimum(phi, 1 - phi)
     R = rmin + (rmaj - rmin) * np.clip((0.30 - d) / 0.12, 0, 1)
     if taper: R = R * np.minimum(1.0, 0.55 + 0.45 * (z1 - Z) / taper)
     V = np.column_stack([(R * np.cos(TH)).ravel(), (R * np.sin(TH)).ravel(), Z.ravel(), ]); nz = len(zs)
@@ -296,13 +308,34 @@ face = SIL.difference(openings)
 rings = unary_union([p.buffer(LEDGE + RW).difference(p.buffer(LEDGE)) for p in lits]).intersection(SIL)
 outline = SIL.difference(SIL.buffer(-WALL))
 walls = outline.difference(openings).difference(pocket_out.buffer(0.3))
-ring_walls = rings.difference(openings).difference(pocket_out.buffer(0.3))
+_dz = unary_union([p.buffer(LEDGE) for p in lits])      # zona difuzora: pregrade ne smeju da uđu u nju
+ring_walls = rings.difference(openings).difference(pocket_out.buffer(0.3)).difference(_dz).buffer(0.02).difference(_dz)
 tubes_poly = unary_union([t.buffer(TUBE_R) for t in TUBES]) if TUBES else None
-shell = union(ext(face, Zf, DEPTH), ext(walls, BACK, Zf), ext(ring_walls, BACK + RGAP, Zf), ext(tubes_poly, BACK, Zf) if tubes_poly is not None else None)
-if TUBES:
-    _nut = thread_mesh(S_MAJ + S_CL, S_MIN + S_CL, S_PITCH, BACK - 0.01, BACK + S_LEN + 0.6)
-    for t in TUBES:
-        _n = _nut.copy(); _n.apply_translation([t.x, t.y, 0]); shell = sub(shell, _n)
+walls = walls.buffer(0.02)
+def _cl(g, d):                                              # zatvara tačkaste/linijske dodire poligona (daju neispravan STL) u pravi spoj
+    return g.buffer(d, join_style=2).buffer(-d, join_style=2)
+
+
+def make_shell(d):
+    low = _cl(unary_union([g for g in (walls, tubes_poly) if g is not None]), d)
+    mid = _cl(unary_union([low, ring_walls]), d)
+    m = union(ext(_cl(face, d), Zf, DEPTH), ext(mid, BACK + RGAP, Zf), ext(low, BACK, BACK + RGAP))
+    if TUBES:
+        _nut = thread_mesh(S_MAJ + S_CL, S_MIN + S_CL, S_PITCH, BACK - 0.01, BACK + S_LEN + 0.6, zref=BACK)
+        for t in TUBES:
+            _n = _nut.copy(); _n.apply_translation([t.x, t.y, 0]); m = sub(m, _n)
+    return m
+
+
+def stl_ok(m):                                              # isto što vidi slajser: učitaj nazad iz STL-a (zaokruživanje na float32)
+    try: return trimesh.load(io.BytesIO(m.export(file_type='stl')), file_type='stl').is_volume
+    except Exception: return False
+
+
+for _d in (0.03, 0.08, 0.15, 0.3):
+    shell = make_shell(_d)
+    if stl_ok(shell): break
+else: warn.append('PRIKAZ: prednja školjka nije ispravan volumen u STL-u')
 
 # ---------- zadnja ploča ----------
 holes = [t.buffer(2.5) for t in TUBES]
@@ -329,9 +362,12 @@ back = sub(back, hole)
 for t in TUBES:                                               # upuštene rupe za šrafove
     cone = trimesh.creation.revolve(np.array([[0, -0.01], [5.21, -0.01], [2.49, BACK + 0.01], [0, BACK + 0.01]]), sections=48); cone.apply_translation([t.x, t.y, 0]); back = sub(back, cone)
 
-diffs = [ext(p.buffer(LEDGE - TOL), Zf - DIFF, Zf) for p in lits]
+def _dpoly(p):
+    g = p.buffer(LEDGE - TOL).difference(pocket_out.buffer(0.25))
+    return max(g.geoms, key=lambda q: q.area) if g.geom_type != 'Polygon' and not g.is_empty else g
+diffs = [ext(_dpoly(p), Zf - DIFF, Zf) for p in lits]
 head = trimesh.creation.revolve(np.array([[0, 0], [4.9, 0], [S_MAJ, BACK], [0, BACK]]), sections=48)
-shaft = thread_mesh(S_MAJ, S_MIN, S_PITCH, BACK - 0.4, BACK + S_LEN, taper=1.2)
+shaft = thread_mesh(S_MAJ, S_MIN, S_PITCH, BACK - 0.4, BACK + S_LEN, taper=1.2, zref=BACK)
 screw = union(head, shaft); slot = trimesh.creation.box([8.0, 1.2, 1.4]); slot.apply_translation([0, 0, 0.6]); screw = sub(screw, slot)
 
 # ---------- izlaz ----------
@@ -360,9 +396,25 @@ if TUBES:
     for k in range(len(TUBES)): _c = screw.copy(); _c.apply_translation([k * 11.0, 0, 0]); _row.append(_c)
     trimesh.util.concatenate(_row).export(f'{a.out}/STL/Plasticni_srafovi_{len(TUBES)}x.stl')
     screw.export(f'{a.out}/STL/pregled_sraf.stl')
+# ---------- provera: nijedan deo se ne sme preklapati ni sa jednim drugim ----------
+def overlaps():
+    named = [('prednja školjka', shell), ('zadnja ploča', back)] + [('difuzor %d' % (i + 1), d) for i, d in enumerate(diffs)]
+    for k, t in enumerate(TUBES[:1]): named.append(('šraf', (lambda m: (m.apply_translation([t.x, t.y, 0]), m)[1])(screw.copy())))
+    out = []
+    for (na, A), (nb, B) in itertools.combinations(named, 2):
+        if not (np.all(A.bounds[0] < B.bounds[1] - 1e-6) and np.all(B.bounds[0] < A.bounds[1] - 1e-6)): continue
+        try: I = A.intersection(B, engine='manifold', check_volume=False); v = float(abs(I.volume)) if len(I.faces) else 0.0
+        except Exception: v = -1.0
+        if v > 0.3 or v < 0: out.append((na, nb, round(v, 1)))
+    return out
+
+
+OVL = overlaps()
+for na, nb, v in OVL: warn.append('PREKLAPANJE: %s i %s (%.1f mm³)' % (na, nb, v))
+print('preklapanja:', OVL)
 black = shell.volume + back.volume
 strip_m = sum(p.area for p in lits) / (a.strip + 2) / 1000
-ok = all(m.is_watertight for m in [shell, back, screw] + diffs)
+ok = all(m.is_watertight for m in [shell, back, screw] + diffs) and not OVL
 stats = dict(black_cm3=round(black / 1000, 1), black_g=round(black / 1000 * 1.24), strip_m=round(strip_m, 2), spacers=len(TUBES), screws=len(TUBES), keyholes=len(KEYS),
              files=[dict(name=nm, size=[round(float(q), 1) for q in m.extents[:2]], cm3=round(m.volume / 1000, 1)) for nm, m in [('Crno_prednja_skoljka', shell), ('Crno_zadnja_ploca', back)]])
 print(stats, 'watertight:', ok, 'upozorenja:', warn)
