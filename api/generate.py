@@ -25,12 +25,14 @@ class handler(BaseHTTPRequestHandler):
             img = base64.b64decode(body['image'].split(',')[-1])
             side = p.get('entry_side', 'left'); side = side if side in ('left', 'right', 'bottom') else 'left'
             with tempfile.TemporaryDirectory() as d:
-                src = os.path.join(d, 'in.png'); out = os.path.join(d, 'out'); open(src, 'wb').write(img)
+                src = os.path.join(d, 'in.png'); mpath = os.path.join(d, 'mask.png'); out = os.path.join(d, 'out'); open(src, 'wb').write(img)
                 cmd = [sys.executable, SCRIPT, src, out,
                        '--max', str(clamp(p.get('max'), *LIMITS['max'], 230)), '--strip', str(clamp(p.get('strip'), *LIMITS['strip'], 10)),
                        '--hole', str(clamp(p.get('hole'), *LIMITS['hole'], 12.1)), '--depth', str(clamp(p.get('depth'), *LIMITS['depth'], 20)),
                        '--entry-side', side, '--lit-mode', (p.get('lit_mode') if p.get('lit_mode') in ('auto', 'bright', 'color', 'dark', 'features') else 'auto'), '--entry-pos', str(clamp(p.get('entry_pos'), *LIMITS['entry_pos'], 0.5))]
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join(q for q in sys.path if q))
+                if body.get('mask'):
+                    open(mpath, 'wb').write(base64.b64decode(body['mask'].split(',')[-1])); cmd += ['--lit-mask', mpath]
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=55, env=env)
                 if r.returncode != 0:
                     last = ((r.stderr or r.stdout).strip().splitlines() or ['greška'])[-1][-300:]

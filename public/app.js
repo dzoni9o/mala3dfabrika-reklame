@@ -65,8 +65,42 @@ function showModel(parts, zipBytes, depth) {
   resize(); view('front'); look(); vis(); explode();
 }
 
+// ---------- ručno označavanje šta svetli ----------
+const mk = $('#mk'), mkc = mk.getContext('2d');
+function initMarks(src) {
+  const im = new Image(); im.onload = () => {
+    mkW = mk.width = im.width; mkH = mk.height = im.height; mkc.clearRect(0, 0, mkW, mkH); mkc.drawImage(im, 0, 0);
+    mkImg = mkc.getImageData(0, 0, mkW, mkH); mkMask = new Uint8Array(mkW * mkH); drawMarks();
+  }; im.src = src;
+}
+function drawMarks() {
+  if (!mkImg) return; const out = new ImageData(new Uint8ClampedArray(mkImg.data), mkW, mkH), d = out.data;
+  for (let i = 0; i < mkMask.length; i++) if (mkMask[i]) { d[i * 4] = d[i * 4] * 0.4 + 255 * 0.6; d[i * 4 + 1] = d[i * 4 + 1] * 0.4 + 140 * 0.6; d[i * 4 + 2] = d[i * 4 + 2] * 0.4; d[i * 4 + 3] = 255; }
+  mkc.putImageData(out, 0, 0);
+}
+mk.addEventListener('click', (e) => {
+  if (!mkImg) return; const r = mk.getBoundingClientRect(), x = Math.floor((e.clientX - r.left) * mkW / r.width), y = Math.floor((e.clientY - r.top) * mkH / r.height);
+  const D = mkImg.data, p0 = (y * mkW + x) * 4; if (D[p0 + 3] < 128) return;
+  const sr = D[p0], sg = D[p0 + 1], sb = D[p0 + 2], on = !mkMask[y * mkW + x], seen = new Uint8Array(mkW * mkH), st = [y * mkW + x]; seen[st[0]] = 1;
+  while (st.length) {   // popuna oblasti slične boje (povezane)
+    const i = st.pop(); mkMask[i] = on ? 1 : 0; const px = i % mkW, py = (i / mkW) | 0;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = px + dx, ny = py + dy; if (nx < 0 || ny < 0 || nx >= mkW || ny >= mkH) continue; const j = ny * mkW + nx; if (seen[j]) continue; seen[j] = 1;
+      const q = j * 4; if (D[q + 3] < 128 || Math.max(Math.abs(D[q] - sr), Math.abs(D[q + 1] - sg), Math.abs(D[q + 2] - sb)) > 60) continue; st.push(j);
+    }
+  }
+  drawMarks();
+});
+$('#mkclear').onclick = () => { if (mkMask) { mkMask.fill(0); drawMarks(); } };
+function maskPng() {
+  if (!mkMask || !mkMask.some((v) => v)) return null; const c = document.createElement('canvas'); c.width = mkW; c.height = mkH; const x = c.getContext('2d'), o = x.createImageData(mkW, mkH);
+  for (let i = 0; i < mkMask.length; i++) { const v = mkMask[i] ? 255 : 0; o.data[i * 4] = o.data[i * 4 + 1] = o.data[i * 4 + 2] = v; o.data[i * 4 + 3] = 255; }
+  x.putImageData(o, 0, 0); return c.toDataURL('image/png');
+}
+
 // ---------- UI ----------
-function setImage(src, name) { imageData = src; $('#fname').textContent = name; $('#run').disabled = false; $('#msg').textContent = ''; }
+let mkW = 0, mkH = 0, mkImg = null, mkMask = null;
+function setImage(src, name) { imageData = src; initMarks(src); $('#fname').textContent = name; $('#run').disabled = false; $('#msg').textContent = ''; }
 function drawToPng(img, w, h) {   // smanji na 1400 px i zadrži providnost
   const k = Math.min(1, 1400 / Math.max(w, h)), c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
@@ -127,7 +161,7 @@ $('#run').onclick = async () => {
   $('#run').disabled = true; $('#msg').textContent = 'Generišem… (oko 5 sekundi)';
   const params = { max: $('#max').value, strip: $('#strip').value, hole: $('#hole').value, depth: $('#depth').value, entry_side: side, entry_pos: $('#pos').value, lit_mode: $('#litmode').value };
   try {
-    const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: imageData, params }) });
+    const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: imageData, mask: maskPng(), params }) });
     const j = await r.json().catch(() => ({ error: 'server nije odgovorio' }));
     if (!r.ok) throw new Error(j.error || 'greška');
     const zip = b64(j.zip); showModel(j.parts, zip, +params.depth);

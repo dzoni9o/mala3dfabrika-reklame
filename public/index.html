@@ -39,11 +39,12 @@
     <div id="msg" class="hint"></div>
   </aside>
   <div id="stage">
-    <div class="tabs"><button data-t="v3d" class="on">3D prikaz</button><button data-t="plan">Plan ploče</button><button data-t="info">Detalji</button></div>
+    <div class="tabs"><button data-t="v3d" class="on">3D prikaz</button><button data-t="plan">Plan ploče</button><button data-t="mark">Označi šta svetli</button><button data-t="info">Detalji</button></div>
     <div id="v3d" class="pane on"><canvas id="cv"></canvas><div id="empty">Ovde se pojavljuje 3D model.</div>
       <div class="bar"><button id="lit">Osvetljeno</button><button id="df" class="on">Difuzori</button><span class="sep"></span><span>Rastavi</span><input id="exp" type="range" min="0" max="100" value="0"><span class="sep"></span>
       <button data-v="front">Napred</button><button data-v="iso">Koso</button><button data-v="back">Pozadi</button></div></div>
     <div id="plan" class="pane"><div id="plansvg"></div></div>
+    <div id="mark" class="pane"><div class="mkbar"><span id="mkhint">Klikni na deo slike da svetli (ponovo klikni da skineš). Bez oznaka važi automatski izbor.</span><button id="mkclear" type="button">Obriši oznake</button></div><div class="mkwrap"><canvas id="mk"></canvas></div></div>
     <div id="info" class="pane"><div id="infotxt"></div></div>
   </div>
 </main>

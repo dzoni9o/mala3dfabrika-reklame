@@ -24,6 +24,7 @@ ap.add_argument('--entry-side', default='left', choices=['left', 'right', 'botto
 ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te strane (od dole / od leve)')
 ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
+ap.add_argument('--lit-mask', default=None, help='PNG maska: belo = svetli (preglasava automatiku)')
 ap.add_argument('--ring-gap', type=float, default=2.0, help='koliko su krace pregrade oko svetlih delova od zadnje ploce, mm')
 ap.add_argument('--ring-wall', type=float, default=1.0, help='debljina pregrada oko svetlih delova, mm')
 ap.add_argument('--lit-mode', default='auto', choices=['auto', 'bright', 'color', 'dark', 'features'], help='sta svetli: svetli pikseli / samo obojeni / tamni pikseli')
@@ -51,7 +52,10 @@ if (im[:, :, 3] < 250).any(): solid = im[:, :, 3] > 128
 else:                                                   # nema providnosti: pozadina = najčešća boja na ivici slike
     _b = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]).astype(int)
     _u, _c = np.unique(_b // 8, axis=0, return_counts=True); _bg = np.median(_b[(_b // 8 == _u[_c.argmax()]).all(1)], axis=0)
-    solid = np.abs(rgb.astype(int) - _bg).max(-1) > 40
+    _cand = (np.abs(rgb.astype(int) - _bg).max(-1) <= 40).astype(np.uint8)
+    _n, _lb = cv2.connectedComponents(_cand, connectivity=4)                 # pozadina je samo ono što je spojeno sa ivicom slike
+    _bl = np.unique(np.concatenate([_lb[0], _lb[-1], _lb[:, 0], _lb[:, -1]])); _bl = _bl[_bl > 0]
+    solid = ~np.isin(_lb, _bl)                                                # crne oči/usta unutar motiva ostaju motiv i kad je pozadina crna
     solid = cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
     if solid.mean() > 0.97: warn_img = 'pozadina slike se ne razlikuje od motiva: natpis je ceo pravougaonik'
 
@@ -68,7 +72,12 @@ MODE = a.lit_mode
 if MODE == 'auto':                                                              # dosta belog: belo = crno telo, svetle obojeni i izolovani tamni detalji
     MODE = 'features' if (solid & _whiteish).sum() > 0.4 * max(solid.sum(), 1) else 'bright'
     if MODE == 'features': print('auto: belo se tretira kao telo (crno), svetle ostali detalji')
-lit_m = (solid & _modes[MODE]).astype(np.uint8) * 255
+if a.lit_mask:                                                                # korisnik je ručno označio šta svetli
+    _m = cv2.imread(a.lit_mask, cv2.IMREAD_GRAYSCALE)
+    if _m is not None:
+        if _m.shape != solid.shape: _m = cv2.resize(_m, (solid.shape[1], solid.shape[0]), interpolation=cv2.INTER_NEAREST)
+        lit_m = (solid & (_m > 128)).astype(np.uint8) * 255; MODE = 'maska'
+if MODE != 'maska': lit_m = (solid & _modes[MODE]).astype(np.uint8) * 255
 sil_m = solid.astype(np.uint8) * 255
 if solid.sum() < 50: sys.exit('na slici nema prepoznatljivog motiva (cela slika je jedne boje)')
 ys, xs = np.where(solid); x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
