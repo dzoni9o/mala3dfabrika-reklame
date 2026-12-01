@@ -24,15 +24,22 @@ ap.add_argument('--entry-side', default='left', choices=['left', 'right', 'botto
 ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te strane (od dole / od leve)')
 ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
+ap.add_argument('--ring-gap', type=float, default=3.5, help='koliko su krace pregrade oko svetlih delova od zadnje ploce, mm')
+ap.add_argument('--ring-wall', type=float, default=1.0, help='debljina pregrada oko svetlih delova, mm')
 ap.add_argument('--lit-mode', default='auto', choices=['auto', 'bright', 'color', 'dark', 'features'], help='sta svetli: svetli pikseli / samo obojeni / tamni pikseli')
 a = ap.parse_args()
 
 WALL, FACE, BACK, DEPTH = a.wall, a.face, a.back, a.depth
+DEPTH_MIN = BACK + a.hole + 2.0 + FACE + 0.1            # manje od ovoga rupa za USB-C ne staje u zonu
+_raised = DEPTH < DEPTH_MIN - 0.01
+if _raised: DEPTH = DEPTH_MIN
+RW, RGAP = a.ring_wall, a.ring_gap
 TOL, LEDGE, DIFF, PW = 0.15, 1.0, 1.6, 1.8
 Zf = DEPTH - FACE                       # donja ivica prednje ploče
 MIN_LIT = max(a.strip - 2 * LEDGE + 1.0, 6.0)
 os.makedirs(a.out + '/preview', exist_ok=True); os.makedirs(a.out + '/STL', exist_ok=True)
 warn = []
+if _raised: warn.append('debljina povećana na %.1f mm: manje ne dozvoljava rupa za USB-C od %.1f mm' % (DEPTH, a.hole))
 
 # ---------- slika -> siluete ----------
 im = cv2.imread(a.image, cv2.IMREAD_UNCHANGED)
@@ -206,15 +213,13 @@ print('odstojnika:', len(TUBES), '| ključaonica:', len(KEYS))
 
 # ---------- prednja ploča ----------
 face = SIL.difference(openings)
-rings = unary_union([p.buffer(LEDGE + WALL).difference(p.buffer(LEDGE)) for p in lits]).intersection(SIL)
+rings = unary_union([p.buffer(LEDGE + RW).difference(p.buffer(LEDGE)) for p in lits]).intersection(SIL)
 outline = SIL.difference(SIL.buffer(-WALL))
-walls = unary_union([rings, outline]).difference(openings).difference(pocket_out.buffer(0.3))
+walls = outline.difference(openings).difference(pocket_out.buffer(0.3))
+ring_walls = rings.difference(openings).difference(pocket_out.buffer(0.3))
 tubes_poly = unary_union([t.buffer(TUBE_R) for t in TUBES]) if TUBES else None
-shell = union(ext(face, Zf, DEPTH), ext(walls, BACK, Zf), ext(tubes_poly, BACK, Zf) if tubes_poly is not None else None)
+shell = union(ext(face, Zf, DEPTH), ext(walls, BACK, Zf), ext(ring_walls, BACK + RGAP, Zf), ext(tubes_poly, BACK, Zf) if tubes_poly is not None else None)
 for t in TUBES: shell = sub(shell, cyl(t.x, t.y, BACK - 0.01, BACK + 12, BORE_R, sec=24))
-for w in wire_lines:                                           # žičani prolazi kroz prstenove
-    cut = ext(w.buffer(1.75, cap_style=2).intersection(rings.buffer(0.2)), BACK, BACK + 3.5)
-    if cut is not None: shell = sub(shell, cut)
 
 # ---------- zadnja ploča ----------
 holes = [t.buffer(1.7) for t in TUBES]
