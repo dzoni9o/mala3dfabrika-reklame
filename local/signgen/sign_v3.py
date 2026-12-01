@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Generator reklame v3: zadnja ploča (zid, ključaonice, LED traka, jedna uzdignuta zona za USB-C)
++ prednja ploča sa odstojnicima (cevi sa rupom po sredini) + difuzori.
+
+python sign_v3.py slika.png izlazni_folder [--max 230] [--entry-side left|right|bottom] [--entry-pos 0.5] ...
+"""
+import argparse, json, os, sys, zipfile, math
+import numpy as np, cv2, trimesh
+from shapely.geometry import Polygon, Point, LineString, box
+from shapely.ops import unary_union
+from shapely import affinity
+from shapely.prepared import prep
+
+ap = argparse.ArgumentParser()
+ap.add_argument('image'); ap.add_argument('out')
+ap.add_argument('--max', type=float, default=230.0, help='duža strana natpisa, mm')
+ap.add_argument('--depth', type=float, default=20.0, help='ukupna debljina, mm')
+ap.add_argument('--back', type=float, default=2.0, help='debljina zadnje ploče')
+ap.add_argument('--wall', type=float, default=1.6)
+ap.add_argument('--face', type=float, default=1.6, help='debljina prednje ploče')
+ap.add_argument('--strip', type=float, default=10.0, help='širina LED trake, mm')
+ap.add_argument('--hole', type=float, default=12.1, help='prečnik rupe za USB-C, mm')
+ap.add_argument('--entry-side', default='left', choices=['left', 'right', 'bottom'])
+ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te strane (od dole / od leve)')
+ap.add_argument('--pocket-depth', type=float, default=22.0)
+ap.add_argument('--pocket-width', type=float, default=20.0)
+a = ap.parse_args()
+
+WALL, FACE, BACK, DEPTH = a.wall, a.face, a.back, a.depth
+TOL, LEDGE, DIFF, PW = 0.15, 1.0, 1.6, 1.8
+Zf = DEPTH - FACE                       # donja ivica prednje ploče
+MIN_LIT = max(a.strip - 2 * LEDGE + 1.0, 6.0)
+os.makedirs(a.out + '/preview', exist_ok=True); os.makedirs(a.out + '/STL', exist_ok=True)
+warn = []
+
+# ---------- slika -> siluete ----------
+im = cv2.imread(a.image, cv2.IMREAD_UNCHANGED)
+if im.ndim == 2: im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGRA)
+if im.shape[2] == 3: im = np.dstack([im, np.full(im.shape[:2], 255, np.uint8)])
+rgb = im[:, :, :3]
+if (im[:, :, 3] < 250).any(): solid = im[:, :, 3] > 128
+else: solid = rgb.min(-1) < 235                        # bela pozadina
+lit_m = (solid & (rgb.max(-1) > 85)).astype(np.uint8) * 255
+sil_m = solid.astype(np.uint8) * 255
+ys, xs = np.where(solid); x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+mm = a.max / max(x1 - x0, y1 - y0)
+
+
+def polys(mask, min_area):
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    cs, h = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE); res = []
+    for i, c in enumerate(cs):
+        if h[0][i][3] != -1 or cv2.contourArea(c) < min_area: continue
+        holes = [cs[j][:, 0, :] for j in range(len(cs)) if h[0][j][3] == i and cv2.contourArea(cs[j]) > 30]
+        p = Polygon(c[:, 0, :], holes).simplify(0.6).buffer(0)
+        res.append(p)
+    return res
+
+
+def tomm(p):
+    p = affinity.scale(p, mm, -mm, origin=(0, 0)); return affinity.translate(p, -x0 * mm, y1 * mm)
+
+
+sil = unary_union([tomm(p) for p in polys(sil_m, 300)]).buffer(0.5).buffer(-0.5)
+if sil.geom_type != 'Polygon':
+    warn.append('natpis ima %d odvojenih delova; generator ih još ne spaja (svaki treba svoju ploču)' % len(sil.geoms))
+SIL = sil
+W_MM, H_MM = SIL.bounds[2] - SIL.bounds[0], SIL.bounds[3] - SIL.bounds[1]
+if max(W_MM, H_MM) > 250: warn.append('natpis je veći od 250 mm: ne staje na sto štampača A1 u jednom komadu (deljenje na delove još nije dodato)')
+
+
+def fix(p):
+    w = 2 * p.area / max(p.length, 1e-6)
+    return p.buffer((MIN_LIT - w) / 2) if w < MIN_LIT else p
+
+
+_src = polys(lit_m, 120); lits, COLORS = [], []
+for _p in _src:
+    _g = fix(tomm(_p)).intersection(SIL.buffer(-WALL - LEDGE))
+    if _g.is_empty or _g.area <= 4: continue
+    _c = _p.representative_point(); _b, _gg, _r = [int(q) for q in rgb[min(int(_c.y), rgb.shape[0] - 1), min(int(_c.x), rgb.shape[1] - 1)]]
+    lits.append(_g); COLORS.append('#%02x%02x%02x' % (_r, _gg, _b))
+lits = [max(g.geoms, key=lambda q: q.area) if g.geom_type != 'Polygon' else g for g in lits]
+if not lits: sys.exit('nema svetlih delova na slici')
+sil_in = SIL.buffer(-0.2)
+openings = unary_union(lits)
+print('natpis %.1f x %.1f mm, svetlih delova: %d' % (W_MM, H_MM, len(lits)))
+
+
+# ---------- pomoćne ----------
+def ext(poly, z0, z1):
+    parts = [poly] if poly.geom_type == 'Polygon' else [g for g in getattr(poly, 'geoms', []) if g.geom_type == 'Polygon']
+    ms = []
+    for g in parts:
+        if g.is_empty or g.area < 0.3: continue
+        m = trimesh.creation.extrude_polygon(g, z1 - z0); m.apply_translation([0, 0, z0]); ms.append(m)
+    return trimesh.util.concatenate(ms) if ms else None
+
+
+def union(*ms):
+    ms = [m for m in ms if m is not None]; r = ms[0]
+    for m in ms[1:]: r = r.union(m, engine='manifold')
+    return r
+
+
+def sub(m, c): return m.difference(c, engine='manifold')
+
+
+def cyl(x, y, z0, z1, r, ax='z', sec=32):
+    c = trimesh.creation.cylinder(radius=r, height=z1 - z0, sections=sec); c.apply_translation([0, 0, (z0 + z1) / 2])
+    c.apply_translation([x, y, 0]); return c
+
+
+# ---------- USB-C zona (uzdignuta) ----------
+minx, miny, maxx, maxy = SIL.bounds
+if a.entry_side == 'bottom':
+    ex = minx + a.entry_pos * (maxx - minx); n = np.array([0.0, -1.0])
+    seg = SIL.intersection(LineString([(ex, miny - 5), (ex, maxy + 5)]))
+    P0 = np.array([ex, seg.bounds[1]])
+else:
+    ey = miny + a.entry_pos * (maxy - miny)
+    seg = SIL.intersection(LineString([(minx - 5, ey), (maxx + 5, ey)]))
+    if seg.is_empty: sys.exit('na toj visini nema natpisa, promeni --entry-pos')
+    if a.entry_side == 'left': P0 = np.array([seg.bounds[0], ey]); n = np.array([-1.0, 0.0])
+    else: P0 = np.array([seg.bounds[2], ey]); n = np.array([1.0, 0.0])
+v = np.array([-n[1], n[0]])
+rect = Polygon([tuple(P0 + t * v - s * n) for t, s in [(-a.pocket_width / 2, -1.5), (a.pocket_width / 2, -1.5), (a.pocket_width / 2, a.pocket_depth), (-a.pocket_width / 2, a.pocket_depth)]])
+pocket_out = rect.intersection(sil_in).buffer(-2).buffer(2)
+if pocket_out.geom_type != 'Polygon': pocket_out = max(pocket_out.geoms, key=lambda q: q.area)
+if pocket_out.area < 0.8 * rect.area: warn.append('zona za USB-C ne staje cela u natpis (%.0f%%), pomeri ulaz' % (100 * pocket_out.area / rect.area))
+pocket_in = pocket_out.buffer(-PW)
+pocket_wall = pocket_out.difference(pocket_in)
+pocket_c = pocket_in.centroid
+if pocket_out.intersects(openings.buffer(LEDGE + WALL + 1)): warn.append('zona za USB-C dodiruje svetli deo, pomeri ulaz')
+
+# ---------- žice: najkraće stablo od USB zone do svih svetlih delova ----------
+nodes = [pocket_c] + [p.centroid for p in lits]
+intree, edges = {0}, []
+while len(intree) < len(nodes):
+    best = min(((i, j) for i in intree for j in range(len(nodes)) if j not in intree), key=lambda e: nodes[e[0]].distance(nodes[e[1]]))
+    edges.append(best); intree.add(best[1])
+wire_lines = [LineString([nodes[i], nodes[j]]) for i, j in edges]
+wire_zone = unary_union([w.buffer(6.5) for w in wire_lines])
+
+# ---------- ključaonice ----------
+KH_HEAD, KH_SLOT, KH_LEN = 5.0, 2.6, 8.0
+
+
+def keyhole(c): return unary_union([c.buffer(KH_HEAD), LineString([(c.x, c.y), (c.x, c.y + KH_LEN)]).buffer(KH_SLOT, cap_style=1)])
+
+
+ring_zone = unary_union([p.buffer(LEDGE + WALL + 5.0) for p in lits])
+step = 3.0
+allowed_k = sil.buffer(-6.0)
+KEYS = []
+for avoid in (unary_union([ring_zone, wire_zone, pocket_out.buffer(9)]), unary_union([wire_zone, pocket_out.buffer(9)])):
+    ok_area = prep(allowed_k.difference(avoid)); cand = []
+    for x in np.arange(minx + 8, maxx - 8, step):
+        for y in np.arange(miny + 0.45 * H_MM, maxy - 8, step):
+            if ok_area.contains(keyhole(Point(x, y))): cand.append((x, y))
+    if cand:
+        lv = {}
+        for x, y in cand: lv.setdefault(round(y, 1), []).append(x)
+        bestk, bs = None, 1e9
+        for y, xl in lv.items():
+            if len(xl) < 2: continue
+            xa = min(xl, key=lambda q: abs(q - (minx + 0.22 * W_MM))); xb = min(xl, key=lambda q: abs(q - (minx + 0.78 * W_MM)))
+            if xb - xa < 0.3 * W_MM: continue
+            sc = abs(xa - (minx + 0.22 * W_MM)) + abs(xb - (minx + 0.78 * W_MM)) + 0.5 * (maxy - y)
+            if sc < bs: bs, bestk = sc, [Point(xa, y), Point(xb, y)]
+        if bestk is None:
+            top = max(cand, key=lambda q: (q[1], -abs(q[0] - sil.centroid.x))); bestk = [Point(*top)]
+            warn.append('našao samo jednu ključaonicu')
+        KEYS = bestk; break
+if not KEYS: warn.append('nije nađeno mesto za ključaonice')
+key_zone = unary_union([keyhole(k).buffer(5) for k in KEYS]) if KEYS else Point(0, 0).buffer(0)
+
+# ---------- odstojnici (cevi) ----------
+TUBE_R, BORE_R = 4.0, 1.3
+free = sil.buffer(-(WALL + TUBE_R + 1.0)).difference(unary_union([p.buffer(LEDGE + WALL + TUBE_R + 1.0) for p in lits] + [pocket_out.buffer(TUBE_R + 2.5), key_zone, wire_zone.buffer(0.5)]))
+fp = prep(free); cand = [(x, y) for x in np.arange(minx, maxx, 4.0) for y in np.arange(miny, maxy, 4.0) if fp.contains(Point(x, y))]
+N = int(min(9, max(3, math.ceil(SIL.area / 5500))))
+TUBES = []
+if len(cand) >= 3:
+    C = np.array(cand); c0 = np.argmin(np.hypot(C[:, 0] - SIL.centroid.x, C[:, 1] - SIL.centroid.y)); pick = [c0]
+    while len(pick) < min(N, len(C)):
+        d = np.sqrt(((C[:, None, :] - C[pick][None, :, :]) ** 2).sum(-1)).min(1); pick.append(int(d.argmax()))
+    TUBES = [Point(*C[i]) for i in pick]
+else: warn.append('nema mesta za odstojnike (%d kandidata)' % len(cand))
+print('odstojnika:', len(TUBES), '| ključaonica:', len(KEYS))
+
+# ---------- prednja ploča ----------
+face = SIL.difference(openings)
+rings = unary_union([p.buffer(LEDGE + WALL).difference(p.buffer(LEDGE)) for p in lits]).intersection(SIL)
+outline = SIL.difference(SIL.buffer(-WALL))
+walls = unary_union([rings, outline]).difference(openings).difference(pocket_out.buffer(0.3))
+tubes_poly = unary_union([t.buffer(TUBE_R) for t in TUBES]) if TUBES else None
+shell = union(ext(face, Zf, DEPTH), ext(walls, BACK, Zf), ext(tubes_poly, BACK, Zf) if tubes_poly is not None else None)
+for t in TUBES: shell = sub(shell, cyl(t.x, t.y, BACK - 0.01, BACK + 12, BORE_R, sec=24))
+for w in wire_lines:                                           # žičani prolazi kroz prstenove
+    cut = ext(w.buffer(1.75, cap_style=2).intersection(rings.buffer(0.2)), BACK, BACK + 3.5)
+    if cut is not None: shell = sub(shell, cut)
+
+# ---------- zadnja ploča ----------
+holes = [t.buffer(1.7) for t in TUBES]
+plate_poly = sil_in.difference(unary_union(holes + [keyhole(k) for k in KEYS]) if (holes or KEYS) else Point(0, 0).buffer(0))
+back = union(ext(plate_poly, 0, BACK), ext(pocket_wall, BACK, Zf - 0.1))
+zc = (BACK + Zf) / 2
+hole = trimesh.creation.cylinder(radius=a.hole / 2, height=PW + 6, sections=64)
+hole.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
+ang = math.atan2(n[1], n[0]); hole.apply_transform(trimesh.transformations.rotation_matrix(ang, [0, 0, 1]))
+hole.apply_translation([P0[0] - n[0] * (PW / 2 - 1.5), P0[1] - n[1] * (PW / 2 - 1.5), zc])
+back = sub(back, hole)
+for t in TUBES:                                               # upuštene rupe za šrafove
+    cone = trimesh.creation.cone(radius=3.3, height=3.3, sections=32); cone.apply_translation([t.x, t.y, -0.001]); back = sub(back, cone)
+
+diffs = [ext(p.buffer(LEDGE - TOL), Zf - DIFF, Zf) for p in lits]
+
+# ---------- izlaz ----------
+items = []
+
+
+def save(name, m, kind, color, label):
+    m.export(f'{a.out}/preview/{name}'); items.append(dict(file=name, kind=kind, color=color, label=label))
+
+
+save('Crno_prednja_skoljka.stl', shell, 'black', '#1b1b1d', 'skoljka_1_')
+save('Crno_zadnja_ploca.stl', back, 'black', '#2a2a2e', 'ploca_2_')
+for i, p in enumerate(lits):
+    save(f'{i+1:02d}_difuzor.stl', diffs[i], 'diffuser', COLORS[i], f'difuzor_{i+1}')
+parts = [dict(file='Crno_prednja_skoljka_licem_dole.stl', kind='black', color='#1b1b1d', label='skoljka', flipz=DEPTH), dict(file='Crno_zadnja_ploca.stl', kind='black', color='#2a2a2e', label='ploca', flipz=0)] + [dict(file=f'Difuzor_{i+1}.stl', kind='diffuser', color=items[2 + i]['color'], label=f'difuzor_{i+1}', flipz=0) for i in range(len(lits))]
+json.dump(parts, open(a.out + '/parts.json', 'w'))
+json.dump(dict(items=items, size=[round(W_MM, 1), round(H_MM, 1), DEPTH]), open(f'{a.out}/preview/manifest.json', 'w'))
+
+sh = shell.copy(); sh.apply_transform(trimesh.transformations.reflection_matrix([0, 0, DEPTH / 2], [0, 0, 1]))
+sh.export(a.out + '/STL/Crno_prednja_skoljka_licem_dole.stl'); back.export(a.out + '/STL/Crno_zadnja_ploca.stl')
+for i, d in enumerate(diffs): d.export(f'{a.out}/STL/Difuzor_{i+1}.stl')
+black = shell.volume + back.volume
+strip_m = sum(p.area for p in lits) / (a.strip + 2) / 1000
+ok = all(m.is_watertight for m in [shell, back] + diffs)
+stats = dict(black_cm3=round(black / 1000, 1), black_g=round(black / 1000 * 1.24), strip_m=round(strip_m, 2), spacers=len(TUBES), keyholes=len(KEYS),
+             files=[dict(name=nm, size=[round(float(q), 1) for q in m.extents[:2]], cm3=round(m.volume / 1000, 1)) for nm, m in [('Crno_prednja_skoljka', shell), ('Crno_zadnja_ploca', back)]])
+print(stats, 'watertight:', ok, 'upozorenja:', warn)
+json.dump(dict(ok=bool(ok), stats=stats, warnings=warn), open(a.out + '/result.json', 'w'), default=float)
+with zipfile.ZipFile(a.out + '/Beboteka_STL.zip', 'w') as z:
+    for f in os.listdir(a.out + '/STL'): z.write(f'{a.out}/STL/{f}', f)
+
+# ---------- plan zadnje ploče (SVG) ----------
+def svg_path(g, fill, op=1.0, stroke=None):
+    d = ''
+    for q in ([g] if g.geom_type == 'Polygon' else getattr(g, 'geoms', [])):
+        for ring in [q.exterior] + list(q.interiors):
+            d += 'M' + 'L'.join('%.1f %.1f' % (x, -y) for x, y in ring.coords) + 'Z'
+    return '<path d="%s" fill="%s" fill-opacity="%s" fill-rule="evenodd"%s/>' % (d, fill, op, (' stroke="%s" stroke-width="0.6"' % stroke) if stroke else '')
+
+
+PAD = 40
+vb = (minx - PAD, -(maxy + 12), (maxx - minx) + 2 * PAD, (maxy - miny) + 24)
+el = [svg_path(sil_in, '#2a2a2e'), svg_path(pocket_out, '#4a4a52'), svg_path(pocket_in, '#2a2a2e')]
+el += [svg_path(p, '#facc15', 0.45) for p in lits]
+el += ['<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#fb923c" stroke-width="0.7" stroke-dasharray="3 2"/>' % (w.coords[0][0], -w.coords[0][1], w.coords[1][0], -w.coords[1][1]) for w in wire_lines]
+el += ['<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#e5e7eb"/><circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="#9ca3af" stroke-width="0.5"/>' % (t.x, -t.y, 1.7, t.x, -t.y, TUBE_R) for t in TUBES]
+el += [svg_path(keyhole(k), '#0b0b0d', 1, '#facc15') for k in KEYS]
+el.append('<text x="%.1f" y="%.1f" font-size="7" fill="#facc15" font-family="sans-serif">USB-C Ø%.1f</text>' % (P0[0] + (-38 if n[0] < 0 else 6 if n[0] > 0 else -10), -P0[1] - (6 if n[1] == 0 else -12), a.hole))
+open(a.out + '/plan.svg', 'w').write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="%.1f %.1f %.1f %.1f" style="background:#0b0b0d">%s</svg>' % (*vb, ''.join(el)))

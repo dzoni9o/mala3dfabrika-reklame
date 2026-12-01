@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="sr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mala 3D fabrika · Generator reklama</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/","fflate":"https://esm.sh/fflate@0.8.2"}}</script>
+</head>
+<body>
+<header><div class="brand"><span class="logo">M3</span> Mala 3D fabrika <em>Generator svetlećih reklama</em></div></header>
+<main>
+  <aside>
+    <section class="card">
+      <h2><span>1</span> Slika</h2>
+      <label class="drop" id="drop"><input type="file" id="file" accept="image/png,image/jpeg"><b id="fname">Izaberi ili prevuci sliku</b><small>PNG ili JPG. Tamni delovi su telo, svetli delovi svetle.</small></label>
+      <button class="link" id="sample" type="button">Probaj na primeru (utikač)</button>
+    </section>
+    <section class="card">
+      <h2><span>2</span> Dimenzije</h2>
+      <div class="grid">
+        <label>Duža strana, mm<input id="max" type="number" value="230" min="60" max="250"></label>
+        <label>Širina LED trake, mm<input id="strip" type="number" value="10" min="4" max="20"></label>
+        <label>Rupa za USB-C, mm<input id="hole" type="number" value="12.1" step="0.1"></label>
+        <label>Debljina, mm<input id="depth" type="number" value="20" min="14" max="40"></label>
+      </div>
+    </section>
+    <section class="card">
+      <h2><span>3</span> USB-C ulaz</h2>
+      <div class="seg" id="side"><button data-s="left" class="on">Levo</button><button data-s="right">Desno</button><button data-s="bottom">Dole</button></div>
+      <label class="one">Položaj duž strane<input id="pos" type="range" min="0.1" max="0.9" step="0.05" value="0.5"></label>
+      <p class="hint">Kabl ulazi sa strane u uzdignutu zonu zadnje ploče.</p>
+    </section>
+    <button id="run" class="go" disabled>Generiši STL</button>
+    <div id="msg" class="hint"></div>
+  </aside>
+  <div id="stage">
+    <div class="tabs"><button data-t="v3d" class="on">3D prikaz</button><button data-t="plan">Plan ploče</button><button data-t="info">Detalji</button></div>
+    <div id="v3d" class="pane on"><canvas id="cv"></canvas><div id="empty">Ovde se pojavljuje 3D model.</div>
+      <div class="bar"><button id="lit">Osvetljeno</button><button id="df" class="on">Difuzori</button><span class="sep"></span><span>Rastavi</span><input id="exp" type="range" min="0" max="100" value="0"><span class="sep"></span>
+      <button data-v="front">Napred</button><button data-v="iso">Koso</button><button data-v="back">Pozadi</button></div></div>
+    <div id="plan" class="pane"><div id="plansvg"></div></div>
+    <div id="info" class="pane"><div id="infotxt"></div></div>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body></html>

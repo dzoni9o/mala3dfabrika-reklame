@@ -1,0 +1,7 @@
+{
+  "width": 467.5, "round": 1.0, "min_lit": 8, "depth": 15, "ornament_depth": 12,
+  "wall": 1.6, "face": 1.2, "tol": 0.15,
+  "base_t": 1.6, "pad_t": 3.0, "rim": 2.0, "rim_far": 6.5, "lip": 1.5,
+  "dovetail_tol": 0.12,
+  "entry": {"x": 464.5, "y": 39.2, "nx": 0.98, "ny": 0.19, "hub": "14"}
+}

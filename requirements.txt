@@ -1,0 +1,5 @@
+numpy
+opencv-python-headless
+shapely
+trimesh
+manifold3d
