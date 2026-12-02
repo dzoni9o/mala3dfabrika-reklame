@@ -28,6 +28,8 @@ ap.add_argument('--entry-pos', type=float, default=0.5, help='0..1 duž te stran
 ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
 ap.add_argument('--pocket-wall', type=float, default=1.8, help='debljina zida kutije za USB-C, mm')
+ap.add_argument('--backer', default='auto', choices=['auto', 'none', 'contour', 'rect'], help='podloga: auto = samo kad je motiv iz više delova')
+ap.add_argument('--backer-margin', type=float, default=12.0, help='rub podloge oko motiva, mm')
 ap.add_argument('--tubes', default=None, help='JSON [[x,y],...] mm: ručno postavljeni odstojnici (preglasava automatiku)')
 ap.add_argument('--keys', default=None, help='JSON [[x,y],...] mm: ručno postavljene ključaonice')
 ap.add_argument('--lit-mask', default=None, help='PNG maska: belo = svetli (preglasava automatiku)')
@@ -65,31 +67,6 @@ else:                                                   # nema providnosti: poza
     solid = cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
     if solid.mean() > 0.97: warn_img = 'pozadina slike se ne razlikuje od motiva: natpis je ceo pravougaonik'
 
-_mx, _mn = rgb.max(-1).astype(int), rgb.min(-1).astype(int)
-_whiteish = (_mx > 150) & (_mx - _mn < 60)                                     # belo/svetlo sivo = telo
-_dark = (solid & (_mx <= 85)).astype(np.uint8)
-_nl, _lab = cv2.connectedComponents(_dark, connectivity=8)
-_near_bg = cv2.dilate((~solid).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
-_edge = np.unique(_lab[_near_bg & (_lab > 0)])
-_iso_dark = (_dark > 0) & ~np.isin(_lab, _edge)                                # tamni delovi koji ne dodiruju ivicu (oči, usta); tamna kontura ostaje telo
-_modes = {'bright': _mx > 85, 'color': (_mx - _mn > 60) & (_mx > 85), 'dark': _mx <= 85,
-          'features': _iso_dark | ((_mx - _mn > 60) & (_mx > 85))}
-MODE = a.lit_mode
-if MODE == 'auto':                                                              # dosta belog: belo = crno telo, svetle obojeni i izolovani tamni detalji
-    MODE = 'features' if (solid & _whiteish).sum() > 0.4 * max(solid.sum(), 1) else 'bright'
-    if MODE == 'features': print('auto: belo se tretira kao telo (crno), svetle ostali detalji')
-if a.lit_mask:                                                                # korisnik je ručno označio šta svetli
-    _m = cv2.imread(a.lit_mask, cv2.IMREAD_GRAYSCALE)
-    if _m is not None:
-        if _m.shape != solid.shape: _m = cv2.resize(_m, (solid.shape[1], solid.shape[0]), interpolation=cv2.INTER_NEAREST)
-        lit_m = (solid & (_m > 128)).astype(np.uint8) * 255; MODE = 'maska'
-if MODE != 'maska': lit_m = (solid & _modes[MODE]).astype(np.uint8) * 255
-sil_m = solid.astype(np.uint8) * 255
-if solid.sum() < 50: sys.exit('na slici nema prepoznatljivog motiva (cela slika je jedne boje)')
-ys, xs = np.where(solid); x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
-mm = a.max / max(x1 - x0, y1 - y0)
-
-
 def polys(mask, min_area):
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     cs, h = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE); res = []
@@ -101,12 +78,56 @@ def polys(mask, min_area):
     return res
 
 
+_mx, _mn = rgb.max(-1).astype(int), rgb.min(-1).astype(int)
+_whiteish = (_mx > 150) & (_mx - _mn < 60)                                     # belo/svetlo sivo = telo
+_dark = (solid & (_mx <= 85)).astype(np.uint8)
+_nl, _lab = cv2.connectedComponents(_dark, connectivity=8)
+_near_bg = cv2.dilate((~solid).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+_edge = np.unique(_lab[_near_bg & (_lab > 0)])
+_iso_dark = (_dark > 0) & ~np.isin(_lab, _edge)                                # tamni delovi koji ne dodiruju ivicu (oči, usta); tamna kontura ostaje telo
+_modes = {'bright': _mx > 85, 'color': (_mx - _mn > 60) & (_mx > 85), 'dark': _mx <= 85,
+          'features': _iso_dark | ((_mx - _mn > 60) & (_mx > 85))}
+_nparts = len(polys(solid.astype(np.uint8) * 255, 300))
+BACKER = a.backer if a.backer != 'auto' else ('contour' if _nparts > 1 else 'none')
+BM = a.backer_margin if BACKER != 'none' else 0.0
+MODE = a.lit_mode
+if MODE == 'auto' and BACKER != 'none':                                        # na podlozi svetli sam motiv (belo i obojeno), tamni detalji ostaju crni
+    MODE = 'bright'; print('auto: podloga, svetli motiv')
+if MODE == 'auto':                                                              # dosta belog: belo = crno telo, svetle obojeni i izolovani tamni detalji
+    MODE = 'features' if (solid & _whiteish).sum() > 0.4 * max(solid.sum(), 1) else 'bright'
+    if MODE == 'features': print('auto: belo se tretira kao telo (crno), svetle ostali detalji')
+if a.lit_mask:                                                                # korisnik je ručno označio šta svetli
+    _m = cv2.imread(a.lit_mask, cv2.IMREAD_GRAYSCALE)
+    if _m is not None:
+        if _m.shape != solid.shape: _m = cv2.resize(_m, (solid.shape[1], solid.shape[0]), interpolation=cv2.INTER_NEAREST)
+        lit_m = (solid & (_m > 128)).astype(np.uint8) * 255; MODE = 'maska'
+if MODE != 'maska': lit_m = (solid & _modes[MODE]).astype(np.uint8) * 255
+if BACKER != 'none' and a.lit_mode == 'auto' and MODE != 'maska' and (lit_m > 0).sum() < 0.2 * max(solid.sum(), 1):
+    lit_m = solid.astype(np.uint8) * 255                                       # tamni motiv na podlozi: svetli ceo motiv
+sil_m = solid.astype(np.uint8) * 255
+if solid.sum() < 50: sys.exit('na slici nema prepoznatljivog motiva (cela slika je jedne boje)')
+ys, xs = np.where(solid); x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+mm = (a.max - 2 * BM) / max(x1 - x0, y1 - y0)                 # sa podlogom: ukupna dužina (motiv + rub) = zadata
+
+
 def tomm(p):
-    p = affinity.scale(p, mm, -mm, origin=(0, 0)); return affinity.translate(p, -x0 * mm, y1 * mm)
+    p = affinity.scale(p, mm, -mm, origin=(0, 0)); return affinity.translate(p, -x0 * mm + BM, y1 * mm + BM)
 
 
 sil = unary_union([tomm(p) for p in polys(sil_m, 300)]).buffer(0.5).buffer(-0.5)
 if warn_img: warn.append(warn_img)
+if BACKER != 'none':                                    # puna podloga iza motiva: popunjava praznine između slova/delova
+    _pp = list(sil.geoms) if sil.geom_type != 'Polygon' else [sil]
+    if BACKER == 'rect':
+        _bx = sil.bounds; _r = min(BM, 10.0)
+        sil = box(_bx[0] - BM, _bx[1] - BM, _bx[2] + BM, _bx[3] + BM).buffer(-_r, join_style=2).buffer(_r)
+    else:
+        _S = max(8.0, BM)                                # zaglađivanje: popuni udubljenja i razmake
+        _g = unary_union([Polygon(q.exterior) for q in _pp]).buffer(BM + _S).buffer(-_S)
+        _g = unary_union([Polygon(q.exterior) for q in (_g.geoms if _g.geom_type != 'Polygon' else [_g])])
+        if _g.geom_type != 'Polygon': _g = unary_union(_pp).convex_hull.buffer(BM)
+        sil = _g
+    print('podloga:', BACKER, 'rub', BM)
 if sil.geom_type != 'Polygon':                          # odvojeni delovi: spoji ih mostovima (najkraće stablo)
     comps = list(sil.geoms); joined, rest, bridges = [comps[0]], comps[1:], []
     while rest:
@@ -125,9 +146,16 @@ def fix(p):
     return p.buffer((MIN_LIT - w) / 2) if w < MIN_LIT else p
 
 
-_src = polys(lit_m, 120); lits, COLORS = [], []
-for _p in _src:
-    _g = fix(tomm(_p)).intersection(SIL.buffer(-WALL - LEDGE))
+_hsv = cv2.cvtColor(rgb, cv2.COLOR_BGR2HSV)
+_cls = np.where(_mx - _mn < 60, 0, 1 + ((_hsv[..., 0].astype(int) + 15) // 30) % 6)   # 0 = belo/sivo, 1..6 = boje po 60°
+_src = []
+for _k in np.unique(_cls[lit_m > 0]):                  # svaka boja svoj difuzor (žuta munja na belom utikaču = dva dela)
+    _src += polys(((lit_m > 0) & (_cls == _k)).astype(np.uint8) * 255, 120)
+_raw = [tomm(_p) for _p in _src]
+lits, COLORS = [], []
+for _i, _p in enumerate(_src):
+    _near = any(j != _i and _raw[j].distance(_raw[_i]) < 3.0 and _raw[j].area > _raw[_i].area for j in range(len(_raw)))
+    _g = (_raw[_i] if _near else fix(_raw[_i])).intersection(SIL.buffer(-WALL - LEDGE))   # deo uz veći svetli deo dobija svetlo od njega: ne širi se
     if _g.is_empty or _g.area <= 4: continue
     _c = _p.representative_point(); _b, _gg, _r = [int(q) for q in rgb[min(int(_c.y), rgb.shape[0] - 1), min(int(_c.x), rgb.shape[1] - 1)]]
     if max(_r, _gg, _b) < 90: _r, _gg, _b = 255, 244, 200      # tamni detalji svetle toplo belom
@@ -140,7 +168,7 @@ if not lits:                                           # ništa nije prepoznato 
     warn.append('na slici nije nađen svetao detalj: ceo natpis svetli (probaj drugi režim „Šta svetli“)')
 if sum(p.area for p in lits) > 0.7 * SIL.area: warn.append('svetli delovi pokrivaju skoro ceo natpis; probaj režim "Samo obojeni" ili "Tamni delovi"')
 _D = 2 * (LEDGE - TOL) + 0.25                           # najmanji razmak između svetlih delova: difuzori (ispod prednje ploče) se ne smeju dodirivati
-_order = sorted(range(len(lits)), key=lambda i: -lits[i].area); _done, _nl, _nc, _cut = [], [], [], 0
+_order = sorted(range(len(lits)), key=lambda i: lits[i].area); _done, _nl, _nc, _cut = [], [], [], 0   # manji deo ostaje ceo, veći se odmiče (detalji se ne gube)
 for i in _order:
     g = lits[i].difference(unary_union(_done).buffer(_D)) if _done else lits[i]
     if g.area < lits[i].area - 0.5: _cut += 1
@@ -239,16 +267,33 @@ def make_zone(pos, side):
 
 # traži ulaz najbliži traženom položaju gde kutija staje cela i ne dodiruje svetao deo
 _cands = sorted([round(0.05 + 0.025 * k, 3) for k in range(0, 37)], key=lambda q: abs(q - a.entry_pos))
-_zones = []
-for _side in [a.entry_side] + [x for x in ('left', 'right', 'bottom') if x != a.entry_side]:
-    _zones = [(q, z) for q, z in ((q, make_zone(q, _side)) for q in _cands) if z]
-    if _zones:
-        if _side != a.entry_side: warn.append('na izabranoj strani nema mesta za USB-C: ulaz je na strani „%s“' % {'left': 'levo', 'right': 'desno', 'bottom': 'dole'}[_side])
-        break
-if not _zones: sys.exit('nigde na natpisu nema mesta za USB-C ulaz')
-_good = [(q, z) for q, z in _zones if z['fit'] >= 0.88 and not z['clash']]
-if _good: _q, Z0 = _good[0]
-else: _q, Z0 = max(_zones, key=lambda t: (t[1]['fit'] - 0.5 * t[1]['clash']))
+def pick_zone():
+    zs = []
+    for _side in ('left', 'right', 'bottom'):            # sve strane: prednost ima mesto gde kutija staje i ne seče svetli deo
+        for _q in _cands:
+            z = make_zone(_q, _side)
+            if z:
+                z['side'], z['q'] = _side, _q
+                z['eat'] = z['po'].intersection(openings.buffer(LEDGE + 0.6)).area if z['clash'] else 0.0
+                zs.append(z)
+    if not zs: sys.exit('nigde na natpisu nema mesta za USB-C ulaz')
+    return min(zs, key=lambda z: (z['fit'] < 0.88, round(z['eat'] / 20), z['side'] != a.entry_side, abs(z['q'] - a.entry_pos)))
+
+
+Z0 = pick_zone()
+if BACKER != 'none' and Z0['clash']:                    # podloga se lokalno proširi da kutija za USB-C ne seče motiv
+    zr = make_zone(a.entry_pos, a.entry_side) or Z0
+    _keep = openings.buffer(LEDGE + WALL + 1.5)
+    for _d in np.arange(1.0, 40.0, 1.0):
+        _r2 = affinity.translate(zr['rect'], *(zr['n'] * _d))
+        if not _r2.intersects(_keep): break
+    SIL = sil = unary_union([SIL, unary_union([zr['rect'], _r2]).convex_hull.buffer(WALL + 2.0)]).buffer(6.0).buffer(-6.0)
+    if SIL.geom_type != 'Polygon': SIL = sil = max(SIL.geoms, key=lambda q: q.area)
+    sil_in = SIL.buffer(-0.2); minx, miny, maxx, maxy = SIL.bounds; W_MM, H_MM = maxx - minx, maxy - miny
+    Z0 = pick_zone()
+    warn.append('podloga je proširena kod USB-C ulaza da kutija ne bi sekla motiv')
+_q = Z0['q']
+if Z0['side'] != a.entry_side: warn.append('USB-C ulaz je na strani „%s“: na izabranoj strani kutija bi sekla svetli deo' % {'left': 'levo', 'right': 'desno', 'bottom': 'dole'}[Z0['side']])
 if abs(_q - a.entry_pos) > 0.01: warn.append('USB-C ulaz pomeren na %d%% duž strane da bi kutija stala' % round(100 * _q))
 P0, n, v, rect, pocket_out = Z0['P0'], Z0['n'], Z0['v'], Z0['rect'], Z0['po']
 if Z0['fit'] < 0.8: warn.append('zona za USB-C ne staje cela u natpis (%.0f%%), pomeri ulaz' % (100 * Z0['fit']))
@@ -273,6 +318,22 @@ while len(intree) < len(nodes):
     edges.append(best); intree.add(best[1])
 wire_lines = [LineString([nodes[i], nodes[j]]) for i, j in edges]
 wire_zone = unary_union([w.buffer(6.5) for w in wire_lines])
+
+# ---------- ostrva: crni delovi potpuno okruženi svetlim (unutrašnjost slova o, oči, usta, prsten oko munje) ----------
+# Ne mogu da vise na prednjoj ploči, pa postaju stubići zadnje ploče (kao kod pravih kanalnih slova).
+_face0 = SIL.difference(openings)
+_ext_band = SIL.intersection(LineString(SIL.exterior.coords).buffer(WALL + 0.5))
+ISL = []
+for q in (list(_face0.geoms) if _face0.geom_type != 'Polygon' else [_face0]):
+    if q.geom_type != 'Polygon' or q.area < 0.3 or q.intersects(_ext_band): continue
+    if 2 * q.area / max(q.length, 1e-6) < 0.9:              # pretanko za štampu: postaje deo svetlog
+        for i, p in enumerate(lits):
+            if Polygon(p.exterior).contains(q.representative_point()): lits[i] = p.union(q.buffer(0.05)).buffer(0); break
+        continue
+    ISL.append(q)
+openings = unary_union(lits)
+isl_all = unary_union(ISL) if ISL else Point(0, 0).buffer(0)
+if ISL: print('ostrva (stubići na zadnjoj ploči):', len(ISL))
 
 # ---------- ključaonice (zadnja ploča) i odstojnici (cevi sa navojem) ----------
 KH_HEAD, KH_SLOT, KH_LEN = 4.5, 2.3, 8.0                     # rupa 9 mm za glavu šrafa iz zida, prorez 4.6 mm
@@ -324,7 +385,7 @@ def spread(region, n, mind, step=3.0):                      # n tačaka u oblast
 
 _lit_all = unary_union(lits)
 _ringfoot = unary_union([p.buffer(LEDGE + RW + 1.0) for p in lits]).difference(_lit_all)   # podnožje pregrada (+1 mm): glava šrafa iz zida ne sme da udari u njih
-K_all = sil.buffer(-(WALL + 1.5)).difference(unary_union([_ringfoot, pocket_out.buffer(2.0)]))
+K_all = sil.buffer(-(WALL + 1.5)).difference(unary_union([_ringfoot, pocket_out.buffer(2.0), isl_all.buffer(1.0)]))
 key_ok = kh_centers(K_all)                                                   # dozvoljeno svuda (i ispod svetlih delova)
 key_dark = kh_centers(K_all.difference(_lit_all.buffer(LEDGE + 0.5)))       # samo ispod crnog dela
 
@@ -357,7 +418,7 @@ if any(keyhole(k).intersects(_lit_all.buffer(LEDGE + 0.5)) for k in KEYS): warn.
 key_zone = unary_union([keyhole(k).buffer(TUBE_R + 2.5) for k in KEYS]) if KEYS else _EMPTY
 
 # odstojnik sme da se spoji sa spoljnim zidom i pregradama; ne sme u svetli deo (difuzor) ni u kutiju za USB-C; upuštena rupa (r 5.2) mora da stane u ploču
-tube_ok = SIL.buffer(-5.6).difference(unary_union([p.buffer(LEDGE + TUBE_R + 0.3) for p in lits] + [pocket_out.buffer(TUBE_R + 1.0)]))
+tube_ok = SIL.buffer(-5.6).difference(unary_union([p.buffer(LEDGE + TUBE_R + 0.3) for p in lits] + [pocket_out.buffer(TUBE_R + 1.0), isl_all.buffer(TUBE_R + 1.0)]))
 tube_free = tube_ok.difference(key_zone)
 N = int(min(12, max(4, math.ceil(SIL.area / 4000))))
 _man_t = manual(a.tubes)
@@ -371,12 +432,12 @@ if 0 < len(TUBES) < 4 and SIL.area > 6000: warn.append('samo %d odstojnika: za o
 print('odstojnika:', len(TUBES), '| ključaonica:', len(KEYS))
 
 # ---------- prednja ploča ----------
-face = SIL.difference(openings)
+face = SIL.difference(openings).difference(isl_all.buffer(0.05))
 rings = unary_union([p.buffer(LEDGE + RW).difference(p.buffer(LEDGE)) for p in lits]).intersection(SIL)
 outline = SIL.difference(SIL.buffer(-WALL))
-walls = outline.difference(openings).difference(pocket_out.buffer(0.3))
+walls = outline.difference(openings).difference(pocket_out.buffer(0.3)).difference(isl_all.buffer(0.2))
 _dz = unary_union([p.buffer(LEDGE) for p in lits])      # zona difuzora: pregrade ne smeju da uđu u nju
-ring_walls = rings.difference(openings).difference(pocket_out.buffer(0.3)).difference(_dz).buffer(0.02).difference(_dz)
+ring_walls = rings.difference(openings).difference(pocket_out.buffer(0.3)).difference(_dz).buffer(0.02).difference(_dz).difference(isl_all.buffer(0.3))
 tubes_poly = unary_union([t.buffer(TUBE_R) for t in TUBES]) if TUBES else None
 walls = walls.buffer(0.02)
 def _cl(g, d):                                              # zatvara tačkaste/linijske dodire poligona (daju neispravan STL) u pravi spoj
@@ -430,9 +491,20 @@ for t in TUBES:                                               # upuštene rupe z
     cone = trimesh.creation.revolve(np.array([[0, -0.01], [5.21, -0.01], [2.49, BACK + 0.01], [0, BACK + 0.01]]), sections=48); cone.apply_translation([t.x, t.y, 0]); back = sub(back, cone)
 
 def _dpoly(p):
-    g = p.buffer(LEDGE - TOL).difference(pocket_out.buffer(0.25))
+    g = p.buffer(LEDGE - TOL).difference(pocket_out.buffer(0.25)).difference(isl_all.buffer(TOL))   # rupa za stubić ostrva
     return max(g.geoms, key=lambda q: q.area) if g.geom_type != 'Polygon' and not g.is_empty else g
 diffs = [ext(_dpoly(p), Zf - DIFF, Zf) for p in lits]
+_cols = []
+for q in ISL:                                               # stubić od ploče do lica natpisa
+    c = ext(q, BACK - 0.01, DEPTH)
+    if c is None: continue
+    for ring in q.interiors:                                # prsten oko ugnježdenog svetlog dela: prozori pri dnu da svetlo uđe
+        L = LineString(ring.coords); nw = max(2, int(L.length // 12))
+        for k in range(nw):
+            w = ext(L.interpolate(k / nw, normalized=True).buffer(2.5).intersection(q.buffer(0.3)), BACK, BACK + RGAP)
+            if w is not None: c = sub(c, w)
+    _cols.append(c)
+if _cols: back = union(back, *_cols)
 head = trimesh.creation.revolve(np.array([[0, 0], [4.9, 0], [S_MAJ, BACK], [0, BACK]]), sections=48)
 shaft = thread_mesh(S_MAJ, S_MIN, S_PITCH, BACK - 0.4, BACK + S_LEN, taper=1.2, zref=BACK)
 screw = union(head, shaft); slot = trimesh.creation.box([8.0, 1.2, 1.4]); slot.apply_translation([0, 0, 0.6]); screw = sub(screw, slot)

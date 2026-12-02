@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, 'core', 'sign_v3.py')
-LIMITS = {'max': (60, 250), 'strip': (4, 20), 'hole': (6, 20), 'depth': (14, 40), 'entry_pos': (0.1, 0.9), 'wall': (0.8, 3.0), 'ring_wall': (0.6, 2.0), 'pocket_wall': (1.0, 3.0), 'face': (1.0, 3.0), 'back': (1.2, 4.0)}
+LIMITS = {'max': (60, 250), 'strip': (4, 20), 'hole': (6, 20), 'depth': (14, 40), 'entry_pos': (0.1, 0.9), 'wall': (0.8, 3.0), 'ring_wall': (0.6, 2.0), 'pocket_wall': (1.0, 3.0), 'face': (1.0, 3.0), 'back': (1.2, 4.0), 'backer_margin': (4.0, 30.0)}
 
 
 def clamp(v, lo, hi, default):
@@ -31,7 +31,8 @@ class handler(BaseHTTPRequestHandler):
                        '--hole', str(clamp(p.get('hole'), *LIMITS['hole'], 12.1)), '--depth', str(clamp(p.get('depth'), *LIMITS['depth'], 20)),
                        '--entry-side', side, '--lit-mode', (p.get('lit_mode') if p.get('lit_mode') in ('auto', 'bright', 'color', 'dark', 'features') else 'auto'), '--entry-pos', str(clamp(p.get('entry_pos'), *LIMITS['entry_pos'], 0.5)),
                        '--wall', str(clamp(p.get('wall'), *LIMITS['wall'], 1.2)), '--ring-wall', str(clamp(p.get('ring_wall'), *LIMITS['ring_wall'], 0.8)), '--pocket-wall', str(clamp(p.get('pocket_wall'), *LIMITS['pocket_wall'], 1.2)),
-                       '--face', str(clamp(p.get('face'), *LIMITS['face'], 1.6)), '--back', str(clamp(p.get('back'), *LIMITS['back'], 2.0))]
+                       '--face', str(clamp(p.get('face'), *LIMITS['face'], 1.6)), '--back', str(clamp(p.get('back'), *LIMITS['back'], 2.0)),
+                       '--backer', p.get('backer') if p.get('backer') in ('auto', 'none', 'contour', 'rect') else 'auto', '--backer-margin', str(clamp(p.get('backer_margin'), *LIMITS['backer_margin'], 12.0))]
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join(q for q in sys.path if q))
                 lay = body.get('layout') if isinstance(body.get('layout'), dict) else {}
                 for key, flag in (('tubes', '--tubes'), ('keys', '--keys')):   # ručni raspored sa Plana ploče, u mm

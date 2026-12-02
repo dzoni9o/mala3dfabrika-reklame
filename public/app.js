@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { unzipSync, zipSync } from 'fflate';
-import { initPlan, showPlan, planLayout, resetPlan, planMsg } from './plan.js?v=7';
+import { initPlan, showPlan, planLayout, resetPlan, planMsg } from './plan.js?v=8';
 
 const $ = (s) => document.querySelector(s);
 let imageData = null, side = 'left', lit = false, items = [], center = new THREE.Vector3(), size = new THREE.Vector3(200, 200, 20), zipUrl = null;
@@ -165,7 +165,7 @@ document.querySelectorAll('[data-v]').forEach((b) => b.onclick = () => view(b.da
 function b64(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
 $('#run').onclick = async () => {
   $('#run').disabled = true; $('#msg').textContent = 'Generišem… (oko 5 sekundi)';
-  const params = { max: $('#max').value, strip: $('#strip').value, hole: $('#hole').value, depth: $('#depth').value, entry_side: side, entry_pos: $('#pos').value, lit_mode: $('#litmode').value,
+  const params = { max: $('#max').value, strip: $('#strip').value, hole: $('#hole').value, depth: $('#depth').value, entry_side: side, entry_pos: $('#pos').value, lit_mode: $('#litmode').value, backer: $('#backer').value, backer_margin: $('#bmargin').value,
     wall: $('#q_wall').value, ring_wall: $('#q_ring').value, pocket_wall: $('#q_pocket').value, face: $('#q_face').value, back: $('#q_back').value };
   try {
     const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: imageData, mask: maskPng(), layout: planLayout(+params.max), params }) });
