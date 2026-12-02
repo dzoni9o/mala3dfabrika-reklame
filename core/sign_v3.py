@@ -29,7 +29,7 @@ ap.add_argument('--pocket-depth', type=float, default=22.0)
 ap.add_argument('--pocket-width', type=float, default=20.0)
 ap.add_argument('--pocket-wall', type=float, default=1.8, help='debljina zida kutije za USB-C, mm')
 ap.add_argument('--backer', default='auto', choices=['auto', 'none', 'contour', 'rect'], help='podloga: auto = samo kad je motiv iz više delova')
-ap.add_argument('--backer-margin', type=float, default=12.0, help='rub podloge oko motiva, mm')
+ap.add_argument('--backer-margin', type=float, default=6.0, help='rub podloge oko motiva, mm')
 ap.add_argument('--tubes', default=None, help='JSON [[x,y],...] mm: ručno postavljeni odstojnici (preglasava automatiku)')
 ap.add_argument('--keys', default=None, help='JSON [[x,y],...] mm: ručno postavljene ključaonice')
 ap.add_argument('--lit-mask', default=None, help='PNG maska: belo = svetli (preglasava automatiku)')
@@ -122,7 +122,7 @@ if BACKER != 'none':                                    # puna podloga iza motiv
         _bx = sil.bounds; _r = min(BM, 10.0)
         sil = box(_bx[0] - BM, _bx[1] - BM, _bx[2] + BM, _bx[3] + BM).buffer(-_r, join_style=2).buffer(_r)
     else:
-        _S = max(8.0, BM)                                # zaglađivanje: popuni udubljenja i razmake
+        _S = 3.0                                         # blago zaglađivanje: rub prati motiv
         _g = unary_union([Polygon(q.exterior) for q in _pp]).buffer(BM + _S).buffer(-_S)
         _g = unary_union([Polygon(q.exterior) for q in (_g.geoms if _g.geom_type != 'Polygon' else [_g])])
         if _g.geom_type != 'Polygon': _g = unary_union(_pp).convex_hull.buffer(BM)
@@ -370,17 +370,24 @@ def place(pts, ok, name, mind):                             # ostaje ako je na d
     return out
 
 
-def spread(region, n, mind, step=3.0):                      # n tačaka u oblasti, što dalje jedna od druge (bar mind)
-    if region.is_empty or n <= 0: return []
+def spread(region, n, mind, step=1.5, seed=(), pref=None):  # do n tačaka u oblasti, što dalje jedna od druge (bar mind); pref = poželjna oblast
+    out = list(seed)
+    if region.is_empty or len(out) >= n: return out
     fp = prep(region); bx = region.bounds
     C = np.array([(x, y) for x in np.arange(bx[0], bx[2] + step, step) for y in np.arange(bx[1], bx[3] + step, step) if fp.contains(Point(x, y))])
-    if not len(C): return []
-    pick = [int(np.argmin(np.hypot(C[:, 0] - SIL.centroid.x, C[:, 1] - SIL.centroid.y)))]
-    while len(pick) < min(n, len(C)):
-        d = np.sqrt(((C[:, None, :] - C[pick][None, :, :]) ** 2).sum(-1)).min(1); j = int(d.argmax())
+    if not len(C): return out
+    W = np.ones(len(C))
+    if pref is not None and not pref.is_empty:
+        pp = prep(pref); W = np.array([1.0 if pp.contains(Point(*c)) else 0.7 for c in C])   # van poželjne oblasti: kao da je 30% bliže drugima
+    if out: d = np.array([min(np.hypot(c[0] - p.x, c[1] - p.y) for p in out) for c in C])
+    else:
+        j = int(np.argmin(np.hypot(C[:, 0] - SIL.centroid.x, C[:, 1] - SIL.centroid.y)))   # prva tačka: najbliža sredini
+        out.append(Point(*C[j])); d = np.hypot(C[:, 0] - C[j, 0], C[:, 1] - C[j, 1])
+    while len(out) < n:
+        j = int((d * W).argmax())
         if d[j] < mind: break
-        pick.append(j)
-    return [Point(*C[i]) for i in pick]
+        out.append(Point(*C[j])); d = np.minimum(d, np.hypot(C[:, 0] - C[j, 0], C[:, 1] - C[j, 1]))
+    return out
 
 
 _lit_all = unary_union(lits)
@@ -417,16 +424,16 @@ else:
 if any(keyhole(k).intersects(_lit_all.buffer(LEDGE + 0.5)) for k in KEYS): warn.append('ključaonica je ispod svetlog dela: LED traku zalepi pored nje')
 key_zone = unary_union([keyhole(k).buffer(TUBE_R + 2.5) for k in KEYS]) if KEYS else _EMPTY
 
-# odstojnik sme da se spoji sa spoljnim zidom i pregradama; ne sme u svetli deo (difuzor) ni u kutiju za USB-C; upuštena rupa (r 5.2) mora da stane u ploču
-tube_ok = SIL.buffer(-5.6).difference(unary_union([p.buffer(LEDGE + TUBE_R + 0.3) for p in lits] + [pocket_out.buffer(TUBE_R + 1.0), isl_all.buffer(TUBE_R + 1.0)]))
+# odstojnik sme da se spoji sa spoljnim zidom i pregradama; ne sme u svetli deo (difuzor) ni u kutiju za USB-C; upuštena rupa (r 4.3) mora da stane u ploču
+tube_ok = SIL.buffer(-4.8).difference(unary_union([p.buffer(LEDGE + 1.5) for p in lits] + [pocket_out.buffer(TUBE_R + 1.0), isl_all.buffer(TUBE_R + 1.0)]))
+tube_dark = tube_ok.difference(unary_union([p.buffer(LEDGE + TUBE_R + 0.3) for p in lits]))   # ceo odstojnik u crnom delu (bolje); ostalo zadire ispod difuzora
 tube_free = tube_ok.difference(key_zone)
-N = int(min(12, max(4, math.ceil(SIL.area / 4000))))
+N = int(min(12, max(4, math.ceil(SIL.area / 4000), math.ceil(max(W_MM, H_MM) / 60))))
 _man_t = manual(a.tubes)
 if _man_t is not None: TUBES = place(_man_t, tube_free, 'odstojnici', 2 * TUBE_R + 3)
 else:
     _wire = unary_union([w.buffer(TUBE_R + 2.0) for w in wire_lines])
-    TUBES = spread(tube_free.difference(_wire), N, 2 * TUBE_R + 3)
-    if len(TUBES) < min(N, 4): TUBES = max(TUBES, spread(tube_free, N, 2 * TUBE_R + 3), key=len)
+    TUBES = spread(tube_free, N, 2 * TUBE_R + 3, pref=tube_dark.difference(_wire))   # raspoređeni po celom natpisu, po mogućstvu ceo u crnom delu
     if not TUBES: warn.append('nema mesta za odstojnike: šrafovi nemaju gde da uđu (vidi Plan ploče)')
 if 0 < len(TUBES) < 4 and SIL.area > 6000: warn.append('samo %d odstojnika: za ovoliki natpis treba bar 4' % len(TUBES))
 print('odstojnika:', len(TUBES), '| ključaonica:', len(KEYS))
@@ -447,7 +454,16 @@ def _cl(g, d):                                              # zatvara tačkaste/
 def make_shell(d):
     low = _cl(unary_union([g for g in (walls, tubes_poly) if g is not None]), d)
     mid = _cl(unary_union([low, ring_walls]), d)
-    m = union(ext(_cl(face, d), Zf, DEPTH), ext(mid, BACK + RGAP, Zf), ext(low, BACK, BACK + RGAP))
+    if tubes_poly is None or not lits:
+        return finish(union(ext(_cl(face, d), Zf, DEPTH), ext(mid, BACK + RGAP, Zf), ext(low, BACK, BACK + RGAP)))
+    ZC = Zf - DIFF - 0.3                                     # odstojnik uz svetli deo: gore (gde je difuzor) se odseca, stepenasto pod 45°
+    _lz = unary_union(lits)
+    hi = _cl(unary_union([walls, ring_walls, tubes_poly.difference(_lz.buffer(LEDGE + 0.2))]), d)
+    st = _cl(unary_union([walls, ring_walls, tubes_poly.difference(_lz.buffer(max(LEDGE - 0.8, 0.01)))]), d)
+    return finish(union(ext(_cl(face, d), Zf, DEPTH), ext(hi, ZC, Zf), ext(st, ZC - 1.0, ZC), ext(mid, BACK + RGAP, ZC - 1.0), ext(low, BACK, BACK + RGAP)))
+
+
+def finish(m):
     if TUBES:
         _nut = thread_mesh(S_MAJ + S_CL, S_MIN + S_CL, S_PITCH, BACK - 0.01, BACK + S_LEN + 0.6, zref=BACK)
         for t in TUBES:
@@ -488,7 +504,7 @@ ang = math.atan2(n[1], n[0]); hole.apply_transform(trimesh.transformations.rotat
 hole.apply_translation([P0[0] - n[0] * (PW / 2 - 1.5), P0[1] - n[1] * (PW / 2 - 1.5), zc])
 back = sub(back, hole)
 for t in TUBES:                                               # upuštene rupe za šrafove
-    cone = trimesh.creation.revolve(np.array([[0, -0.01], [5.21, -0.01], [2.49, BACK + 0.01], [0, BACK + 0.01]]), sections=48); cone.apply_translation([t.x, t.y, 0]); back = sub(back, cone)
+    cone = trimesh.creation.revolve(np.array([[0, -0.01], [4.31, -0.01], [2.49, BACK + 0.01], [0, BACK + 0.01]]), sections=48); cone.apply_translation([t.x, t.y, 0]); back = sub(back, cone)
 
 def _dpoly(p):
     g = p.buffer(LEDGE - TOL).difference(pocket_out.buffer(0.25)).difference(isl_all.buffer(TOL))   # rupa za stubić ostrva
@@ -505,7 +521,7 @@ for q in ISL:                                               # stubić od ploče 
             if w is not None: c = sub(c, w)
     _cols.append(c)
 if _cols: back = union(back, *_cols)
-head = trimesh.creation.revolve(np.array([[0, 0], [4.9, 0], [S_MAJ, BACK], [0, BACK]]), sections=48)
+head = trimesh.creation.revolve(np.array([[0, 0], [4.0, 0], [S_MAJ, BACK], [0, BACK]]), sections=48)
 shaft = thread_mesh(S_MAJ, S_MIN, S_PITCH, BACK - 0.4, BACK + S_LEN, taper=1.2, zref=BACK)
 screw = union(head, shaft); slot = trimesh.creation.box([8.0, 1.2, 1.4]); slot.apply_translation([0, 0, 0.6]); screw = sub(screw, slot)
 
